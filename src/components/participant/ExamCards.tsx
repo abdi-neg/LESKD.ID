@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Brain,
@@ -119,41 +119,67 @@ export default function ExamCards() {
   const [userGroups, setUserGroups] = useState<string[]>(['UMUM']);
   const [activeFilter, setActiveFilter] = useState<FilterTab>('ALL');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [selectedPkg, setSelectedPkg] = useState<ExamPackage | null>(null);
   const [lockedTeaser, setLockedTeaser] = useState<TeaserPackage | null>(null);
 
-  async function loadPackages() {
-    setLoading(true);
+  const latestRequestRef = useRef(0);
+
+  async function loadPackages(isManualRefresh = false) {
+    // Tahan kueri hingga profile.id siap agar tidak pernah menembak fallback ['UMUM'] lebih dulu
+    if (!state.profile?.id) return;
+
+    const requestId = ++latestRequestRef.current;
+    if (isManualRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+
     try {
       // 1. Ambil access_groups terbaru dari profiles (~40 Byte) agar perubahan grup aktif tanpa logout
       let resolvedGroups: string[] =
-        Array.isArray(state.profile?.access_groups) && state.profile.access_groups.length > 0
+        Array.isArray(state.profile.access_groups) && state.profile.access_groups.length > 0
           ? state.profile.access_groups
           : ['UMUM'];
 
-      if (state.profile?.id) {
-        const { data: profData } = await supabase
-          .from('profiles')
-          .select('access_groups')
-          .eq('id', state.profile.id)
-          .maybeSingle();
+      const { data: profData, error: profError } = await supabase
+        .from('profiles')
+        .select('access_groups')
+        .eq('id', state.profile.id)
+        .maybeSingle();
 
-        if (Array.isArray(profData?.access_groups) && profData.access_groups.length > 0) {
-          resolvedGroups = profData.access_groups;
-        }
+      if (profError) {
+        console.error('Gagal mengambil access_groups terbaru:', profError);
+      } else if (Array.isArray(profData?.access_groups) && profData.access_groups.length > 0) {
+        resolvedGroups = profData.access_groups;
       }
 
-      setUserGroups(resolvedGroups);
+      // Normalisasi huruf kapital & hapus spasi berlebih
+      const normalizedGroups = Array.from(
+        new Set(
+          resolvedGroups
+            .map((g) => String(g).trim().toUpperCase())
+            .filter(Boolean)
+        )
+      );
+      const finalGroups = normalizedGroups.length > 0 ? normalizedGroups : ['UMUM'];
+
+      // Abaikan hasil jika sudah ada permintaan yang lebih baru (anti race condition)
+      if (requestId !== latestRequestRef.current) return;
+      setUserGroups(finalGroups);
 
       // 2. Tarik paket aktif sesuai grup peserta atau bertarget 'SEMUA' (diurutkan dari terbaru)
-      const allowedTargets = Array.from(new Set([...resolvedGroups, 'SEMUA']));
+      const allowedTargets = Array.from(new Set([...finalGroups, 'SEMUA']));
       const { data: openData, error: openError } = await supabase
         .from('exam_packages')
         .select(SAFE_PACKAGE_COLUMNS)
         .eq('is_active', true)
         .overlaps('target_groups', allowedTargets)
         .order('created_at', { ascending: false });
+
+      if (requestId !== latestRequestRef.current) return;
 
       if (openError) {
         console.error('Gagal memuat daftar paket terbuka:', openError);
@@ -163,7 +189,7 @@ export default function ExamCards() {
       setPackages(openList);
 
       // 3. Khusus peserta murni 'UMUM', tarik maksimal 2 paket teaser terkunci (tanpa kolom token)
-      const isUmumOnly = resolvedGroups.every((g) => g === 'UMUM');
+      const isUmumOnly = finalGroups.every((g) => g === 'UMUM');
       if (isUmumOnly) {
         const { data: teaserData, error: teaserError } = await supabase
           .from('exam_packages')
@@ -171,6 +197,8 @@ export default function ExamCards() {
           .eq('is_active', true)
           .eq('is_teaser', true)
           .order('created_at', { ascending: false });
+
+        if (requestId !== latestRequestRef.current) return;
 
         if (teaserError) {
           console.error('Gagal memuat daftar paket teaser:', teaserError);
@@ -188,12 +216,16 @@ export default function ExamCards() {
     } catch (err) {
       console.error('Gagal memuat paket ujian:', err);
     } finally {
-      setLoading(false);
+      if (requestId === latestRequestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
   useEffect(() => {
-    loadPackages();
+    if (!state.profile?.id) return;
+    loadPackages(false);
   }, [state.profile?.id]);
 
   // Pengelompokan rak & tombol filter otomatis
@@ -355,10 +387,19 @@ export default function ExamCards() {
 
   if (packages.length === 0 && teaserPackages.length === 0) {
     return (
-      <div className="text-center py-12 bg-white rounded-3xl border border-dashed border-slate-200">
+      <div className="text-center py-12 px-4 bg-white rounded-3xl border border-dashed border-slate-200">
         <BookOpen className="w-10 h-10 text-slate-300 mx-auto mb-3" />
         <p className="text-slate-600 font-semibold text-sm">Belum ada paket ujian tersedia untuk kelas Anda</p>
-        <p className="text-slate-400 text-xs mt-1">Hubungi Admin jika sesi kelas sudah dimulai</p>
+        <p className="text-slate-400 text-xs mt-1">Tekan tombol di bawah jika Admin baru saja mengaktifkan paket kelas</p>
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={() => loadPackages(true)}
+          className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-[#1e3a8a] bg-blue-50 hover:bg-blue-100 border border-blue-200 px-4 py-2 rounded-xl transition-colors disabled:opacity-60"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          <span>{refreshing ? 'Memuat Ulang...' : 'Segarkan Daftar Paket'}</span>
+        </button>
       </div>
     );
   }
@@ -384,7 +425,7 @@ export default function ExamCards() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Pil Filter hanya muncul otomatis bila ada > 1 kategori paket */}
+          {/* Pil Filter hanya muncul otomatis bila ada lebih dari 1 kategori paket */}
           {filterTabs.length > 2 && (
             <div className="flex items-center gap-1.5 flex-wrap">
               {filterTabs.map((tab) => (
@@ -406,12 +447,13 @@ export default function ExamCards() {
 
           <button
             type="button"
-            onClick={loadPackages}
-            className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#1e3a8a] bg-white border border-slate-200 px-3 py-1.5 rounded-xl transition-colors"
+            disabled={refreshing}
+            onClick={() => loadPackages(true)}
+            className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#1e3a8a] bg-white border border-slate-200 px-3 py-1.5 rounded-xl transition-colors disabled:opacity-60"
             title="Muat Ulang Daftar Paket"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Segarkan</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? 'Memuat...' : 'Segarkan'}</span>
           </button>
         </div>
       </div>
