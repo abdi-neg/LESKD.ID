@@ -348,7 +348,12 @@ export default function PackageManager() {
 
   async function load() {
     try {
-      const { data } = await supabase.from('exam_packages').select('*').order('created_at');
+      // Ambil daftar paket lengkap (termasuk token) via RPC khusus Admin yang terverifikasi
+      const { data, error } = await supabase.rpc('get_admin_exam_packages');
+      if (error) {
+        console.error('Gagal memuat paket via RPC Admin:', error);
+        return;
+      }
       const pkgList = (data ?? []) as ExamPackage[];
       setPackages(pkgList);
       await loadQuestionCounts(pkgList);
