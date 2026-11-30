@@ -17,7 +17,10 @@ import {
   User,
   Tag,
   CheckCircle2,
-  Megaphone
+  Megaphone,
+  Target,
+  AlertTriangle,
+  Info
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
@@ -33,6 +36,14 @@ interface ClassroomSetting {
   announcement: string;
 }
 
+interface LinkablePackage {
+  id: string;
+  name: string;
+  package_type: string;
+  is_active: boolean;
+  target_groups: string[] | null;
+}
+
 interface ClassSession {
   id: string;
   target_groups: string[];
@@ -45,6 +56,7 @@ interface ClassSession {
   recording_url: string;
   notes: string;
   is_published: boolean;
+  linked_package_id?: string | null;
 }
 
 const CLASS_GROUPS: { id: AccessGroup; label: string }[] = [
@@ -63,9 +75,17 @@ const emptySessionForm = {
   target_groups: ['ONLINE_B1'] as PackageTargetGroup[],
   material_pdf_url: '',
   recording_url: '',
+  linked_package_id: '',
   notes: '',
   is_published: true,
 };
+
+function formatPackageTypeShort(type: string): string {
+  const norm = String(type || '').toUpperCase();
+  if (norm === 'TO_SUBKATEGORI') return 'Drilling';
+  if (norm === 'FULL') return 'Full CAT';
+  return norm.replace('MINI_', 'Mini ');
+}
 
 export default function ClassroomManager() {
   const { state } = useApp();
@@ -84,8 +104,9 @@ export default function ClassroomManager() {
   const [savingZoom, setSavingZoom] = useState(false);
   const [zoomSavedToast, setZoomSavedToast] = useState(false);
 
-  // State Daftar Pertemuan
+  // State Daftar Pertemuan & Daftar Paket Drilling
   const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [packages, setPackages] = useState<LinkablePackage[]>([]);
   const [loading, setLoading] = useState(true);
   const [groupFilter, setGroupFilter] = useState<'ALL' | AccessGroup>('ALL');
   const [showForm, setShowForm] = useState(false);
@@ -125,20 +146,27 @@ export default function ClassroomManager() {
     }
   }
 
-  async function loadSessions() {
+  async function loadData() {
     setLoading(true);
-    const { data } = await supabase
-      .from('class_sessions')
-      .select('*')
-      .order('meeting_number', { ascending: true })
-      .order('created_at', { ascending: true });
+    const [sessionsRes, packagesRes] = await Promise.all([
+      supabase
+        .from('class_sessions')
+        .select('*')
+        .order('meeting_number', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('exam_packages')
+        .select('id, name, package_type, is_active, target_groups')
+        .order('created_at', { ascending: false }),
+    ]);
 
-    if (data) setSessions(data as ClassSession[]);
+    if (sessionsRes.data) setSessions(sessionsRes.data as ClassSession[]);
+    if (packagesRes.data) setPackages(packagesRes.data as LinkablePackage[]);
     setLoading(false);
   }
 
   useEffect(() => {
-    loadSessions();
+    loadData();
   }, []);
 
   useEffect(() => {
@@ -203,6 +231,7 @@ export default function ClassroomManager() {
       target_groups: (session.target_groups?.length ? session.target_groups : ['ONLINE_B1']) as PackageTargetGroup[],
       material_pdf_url: session.material_pdf_url || '',
       recording_url: session.recording_url || '',
+      linked_package_id: session.linked_package_id || '',
       notes: session.notes || '',
       is_published: Boolean(session.is_published),
     });
@@ -222,21 +251,26 @@ export default function ClassroomManager() {
       target_groups: form.target_groups.length > 0 ? form.target_groups : ['ONLINE_B1'],
       material_pdf_url: form.material_pdf_url.trim(),
       recording_url: form.recording_url.trim(),
+      linked_package_id: form.linked_package_id ? form.linked_package_id : null,
       notes: form.notes.trim(),
       is_published: form.is_published,
       created_by: state.profile?.id ?? null,
     };
 
-    if (editId) {
-      await supabase.from('class_sessions').update(payload).eq('id', editId);
-    } else {
-      await supabase.from('class_sessions').insert(payload);
-    }
+    const { error } = editId
+      ? await supabase.from('class_sessions').update(payload).eq('id', editId)
+      : await supabase.from('class_sessions').insert(payload);
 
     setSavingSession(false);
+    if (error) {
+      console.error('Gagal menyimpan pertemuan:', error);
+      alert('Gagal menyimpan pertemuan. Pastikan kolom linked_package_id sudah ditambahkan di Supabase.');
+      return;
+    }
+
     setShowForm(false);
     setEditId('');
-    loadSessions();
+    loadData();
   }
 
   async function togglePublished(session: ClassSession) {
@@ -249,8 +283,22 @@ export default function ClassroomManager() {
     if (!deleteId) return;
     await supabase.from('class_sessions').delete().eq('id', deleteId);
     setDeleteId('');
-    loadSessions();
+    loadData();
   }
+
+  const packageMap: Record<string, LinkablePackage> = {};
+  packages.forEach((p) => {
+    packageMap[p.id] = p;
+  });
+
+  const selectedLinkedPkg = form.linked_package_id ? packageMap[form.linked_package_id] : undefined;
+  const linkedPkgGroupMismatch = (() => {
+    if (!selectedLinkedPkg) return false;
+    const pkgTargets = (selectedLinkedPkg.target_groups || []).map((g) => String(g).toUpperCase());
+    const sessionTargets = (form.target_groups || []).map((g) => String(g).toUpperCase());
+    if (pkgTargets.includes('SEMUA') || sessionTargets.includes('SEMUA')) return false;
+    return !sessionTargets.some((sg) => pkgTargets.includes(sg));
+  })();
 
   const filteredSessions = sessions.filter((s) => {
     if (groupFilter === 'ALL') return true;
@@ -264,15 +312,15 @@ export default function ClassroomManager() {
         <div>
           <h2 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
             <Video className="w-6 h-6 text-[#1e3a8a]" />
-            Kelola Ruang Kelas
+            Kelola Ruang Kelas &amp; Modul Materi
           </h2>
           <p className="text-gray-500 text-sm mt-1">
-            Atur Link Zoom rutin, pengumuman, materi PDF, dan rekaman Google Drive per pertemuan
+            Atur Link Zoom rutin, materi PDF, rekaman Google Drive, dan tautan paket drilling per pertemuan
           </p>
         </div>
         <button
           type="button"
-          onClick={loadSessions}
+          onClick={loadData}
           className="text-gray-400 hover:text-gray-600 transition-colors p-2"
           title="Muat Ulang Data"
         >
@@ -286,7 +334,7 @@ export default function ClassroomManager() {
           <div>
             <h3 className="font-bold text-gray-800 text-base">Banner Info Zoom &amp; Pengumuman Kelas</h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Cukup diatur sekali untuk tautan Zoom berulang (Senin, Rabu, Jumat) pada masing-masing grup kelas.
+              Cukup diatur sekali untuk tautan Zoom berulang (Senin, Rabu, Jumat) pada kelas daring.
             </p>
           </div>
           <div className="flex gap-1.5 bg-gray-100 p-1 rounded-xl w-fit">
@@ -306,6 +354,15 @@ export default function ClassroomManager() {
             ))}
           </div>
         </div>
+
+        {selectedConfigGroup === 'OFFLINE' && (
+          <div className="flex items-start gap-2 text-xs text-blue-800 bg-blue-50 border border-blue-200/80 rounded-xl px-3.5 py-2.5">
+            <Info className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
+            <span>
+              <strong>Catatan Kelas Offline:</strong> Banner Zoom &amp; tombol Rekaman otomatis disembunyikan untuk akun murni <strong>OFFLINE</strong>. Peserta Offline hanya melihat tab <strong>Modul Materi (PDF + Drilling)</strong>.
+            </span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
@@ -342,7 +399,7 @@ export default function ClassroomManager() {
             <input
               value={zoomForm.zoom_meeting_id}
               onChange={(e) => setZoomForm({ ...zoomForm, zoom_meeting_id: e.target.value })}
-              placeholder="Contoh: 842 1920 3311"
+              placeholder="Contoh: 862 6525 1201"
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
@@ -351,7 +408,7 @@ export default function ClassroomManager() {
             <input
               value={zoomForm.zoom_passcode}
               onChange={(e) => setZoomForm({ ...zoomForm, zoom_passcode: e.target.value })}
-              placeholder="Contoh: LESKD2026"
+              placeholder="Contoh: LESKD1"
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
@@ -363,7 +420,7 @@ export default function ClassroomManager() {
             <input
               value={zoomForm.announcement}
               onChange={(e) => setZoomForm({ ...zoomForm, announcement: e.target.value })}
-              placeholder="Contoh: Pertemuan 2 besok membahas TIU Hitung Cepat. Siapkan kertas coretan sebelum jam 19.45 WITA."
+              placeholder="Contoh: Pertemuan 2 besok membahas TKP Pelayanan Publik. Siapkan diri sebelum 19.45 WITA."
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
@@ -388,7 +445,7 @@ export default function ClassroomManager() {
         </div>
       </form>
 
-      {/* PANEL 2: DAFTAR PERTEMUAN (MATERI PDF & REKAMAN GOOGLE DRIVE) */}
+      {/* PANEL 2: DAFTAR PERTEMUAN (MATERI PDF, REKAMAN & DRILLING TERTAUT) */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
@@ -521,7 +578,7 @@ export default function ClassroomManager() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                    Link Google Drive — Video Rekaman (Opsional)
+                    Link Google Drive — Video Rekaman (Khusus Online)
                   </label>
                   <input
                     type="url"
@@ -533,6 +590,49 @@ export default function ClassroomManager() {
                 </div>
               </div>
 
+              {/* Dropdown Tautkan Paket Drilling / Tryout */}
+              <div className="bg-indigo-50/60 border border-indigo-200/80 rounded-2xl p-4 space-y-2.5">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
+                  <Target className="w-3.5 h-3.5 text-indigo-600" />
+                  Tautkan Paket Drilling / Latihan CAT (Opsional)
+                </label>
+                <select
+                  value={form.linked_package_id}
+                  onChange={(e) => setForm({ ...form, linked_package_id: e.target.value })}
+                  className="w-full bg-white border border-indigo-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                >
+                  <option value="">— Tanpa paket latihan tertaut —</option>
+                  {packages.map((pkg) => {
+                    const groupsLabel = (pkg.target_groups || []).join(', ') || 'UMUM';
+                    const typeLabel = formatPackageTypeShort(pkg.package_type);
+                    const statusLabel = pkg.is_active ? 'Aktif' : 'Nonaktif';
+                    return (
+                      <option key={pkg.id} value={pkg.id}>
+                        [{typeLabel}] {pkg.name} ({groupsLabel}) — {statusLabel}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                {selectedLinkedPkg && !selectedLinkedPkg.is_active && (
+                  <p className="flex items-start gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0 mt-0.5" />
+                    <span>
+                      Paket <strong>{selectedLinkedPkg.name}</strong> saat ini berstatus <strong>Nonaktif</strong>. Di kartu peserta akan tampil keterangan <em>&ldquo;Belum Dibuka&rdquo;</em> sampai Anda mengaktifkannya di menu Kelola Paket.
+                    </span>
+                  </p>
+                )}
+
+                {selectedLinkedPkg && linkedPkgGroupMismatch && (
+                  <p className="flex items-start gap-1.5 text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0 mt-0.5" />
+                    <span>
+                      Target grup paket ({(selectedLinkedPkg.target_groups || []).join(', ')}) belum mencakup target pertemuan ({form.target_groups.join(', ')}). Sesuaikan target paket di menu Kelola Paket agar tombol Drilling tampil di grup tersebut.
+                    </span>
+                  </p>
+                )}
+              </div>
+
               <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
                 Pastikan izin file di Google Drive sudah diset ke <strong>&ldquo;Siapa saja yang memiliki tautan (Pelihat/Viewer)&rdquo;</strong> agar peserta bisa langsung membacanya di dalam web.
               </p>
@@ -542,7 +642,7 @@ export default function ClassroomManager() {
                 <input
                   value={form.notes}
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  placeholder="Contoh: Silakan kerjakan paket Drilling TWK 1 setelah membaca PDF ini."
+                  placeholder="Contoh: Baca modul PDF dulu sebelum menekan tombol Kerjakan Drilling."
                   className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25"
                 />
               </div>
@@ -580,7 +680,7 @@ export default function ClassroomManager() {
                     onChange={(e) => setForm({ ...form, is_published: e.target.checked })}
                     className="rounded border-gray-300 text-[#1e3a8a] focus:ring-[#1e3a8a]"
                   />
-                  Tampilkan langsung di Ruang Kelas peserta
+                  Tampilkan langsung di dashboard peserta
                 </label>
 
                 <div className="flex gap-2">
@@ -618,105 +718,126 @@ export default function ClassroomManager() {
           </div>
         ) : (
           <div className="space-y-3">
-            {filteredSessions.map((session) => (
-              <div
-                key={session.id}
-                className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
-              >
-                <div className="space-y-1.5 flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-slate-900 text-white">
-                      P{session.meeting_number}
-                    </span>
-                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
-                      {session.category}
-                    </span>
-                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${session.is_published ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
-                      {session.is_published ? 'Tayang' : 'Draft'}
-                    </span>
-                    {(session.target_groups || []).map((t) => (
-                      <span key={t} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        {t}
+            {filteredSessions.map((session) => {
+              const linkedPkg = session.linked_package_id ? packageMap[session.linked_package_id] : undefined;
+
+              return (
+                <div
+                  key={session.id}
+                  className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1.5 flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-slate-900 text-white">
+                        P{session.meeting_number}
                       </span>
-                    ))}
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
+                        {session.category}
+                      </span>
+                      <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${session.is_published ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
+                        {session.is_published ? 'Tayang' : 'Draft'}
+                      </span>
+                      {(session.target_groups || []).map((t) => (
+                        <span key={t} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+
+                    <p className="font-bold text-gray-800 text-sm">{session.title}</p>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
+                      {session.schedule_text && (
+                        <span className="flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5 text-gray-400" /> {session.schedule_text}
+                        </span>
+                      )}
+                      {session.tutor_name && (
+                        <span className="flex items-center gap-1">
+                          <User className="w-3.5 h-3.5 text-gray-400" /> {session.tutor_name}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {session.material_pdf_url ? (
+                        <a
+                          href={session.material_pdf_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1e3a8a] bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-lg transition-colors"
+                        >
+                          <FileText className="w-3 h-3" /> PDF Siap <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      ) : (
+                        <span className="text-[11px] text-gray-400 bg-gray-50 px-2.5 py-1 rounded-lg">PDF belum diisi</span>
+                      )}
+
+                      {session.recording_url ? (
+                        <a
+                          href={session.recording_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg transition-colors"
+                        >
+                          <PlayCircle className="w-3 h-3" /> Rekaman Siap <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      ) : (
+                        <span className="text-[11px] text-gray-400 bg-gray-50 px-2.5 py-1 rounded-lg">Rekaman belum diisi</span>
+                      )}
+
+                      {linkedPkg ? (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border ${
+                            linkedPkg.is_active
+                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              : 'bg-amber-50 text-amber-700 border-amber-200'
+                          }`}
+                        >
+                          <Target className="w-3 h-3" />
+                          Drilling: {linkedPkg.name} ({linkedPkg.is_active ? 'Aktif' : 'Nonaktif'})
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-gray-400 bg-gray-50 px-2.5 py-1 rounded-lg">
+                          Tanpa Drilling tertaut
+                        </span>
+                      )}
+                    </div>
                   </div>
 
-                  <p className="font-bold text-gray-800 text-sm">{session.title}</p>
-
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
-                    {session.schedule_text && (
-                      <span className="flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-gray-400" /> {session.schedule_text}
-                      </span>
-                    )}
-                    {session.tutor_name && (
-                      <span className="flex items-center gap-1">
-                        <User className="w-3.5 h-3.5 text-gray-400" /> {session.tutor_name}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {session.material_pdf_url ? (
-                      <a
-                        href={session.material_pdf_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1e3a8a] bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-lg transition-colors"
-                      >
-                        <FileText className="w-3 h-3" /> PDF Siap <ExternalLink className="w-2.5 h-2.5" />
-                      </a>
-                    ) : (
-                      <span className="text-[11px] text-gray-400 bg-gray-50 px-2.5 py-1 rounded-lg">PDF belum diisi</span>
-                    )}
-
-                    {session.recording_url ? (
-                      <a
-                        href={session.recording_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg transition-colors"
-                      >
-                        <PlayCircle className="w-3 h-3" /> Rekaman Siap <ExternalLink className="w-2.5 h-2.5" />
-                      </a>
-                    ) : (
-                      <span className="text-[11px] text-gray-400 bg-gray-50 px-2.5 py-1 rounded-lg">Rekaman belum diisi</span>
-                    )}
+                  <div className="flex items-center gap-1.5 self-end md:self-center flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => togglePublished(session)}
+                      className={`p-2 rounded-xl transition-colors ${
+                        session.is_published
+                          ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-600'
+                          : 'bg-gray-100 hover:bg-gray-200 text-gray-500'
+                      }`}
+                      title={session.is_published ? 'Sembunyikan (Draft)' : 'Tayangkan ke peserta'}
+                    >
+                      {session.is_published ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditForm(session)}
+                      className="p-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 transition-colors"
+                      title="Edit pertemuan"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteId(session.id)}
+                      className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-500 transition-colors"
+                      title="Hapus pertemuan"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-1.5 self-end md:self-center flex-shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => togglePublished(session)}
-                    className={`p-2 rounded-xl transition-colors ${
-                      session.is_published
-                        ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-600'
-                        : 'bg-gray-100 hover:bg-gray-200 text-gray-500'
-                    }`}
-                    title={session.is_published ? 'Sembunyikan (Draft)' : 'Tayangkan ke peserta'}
-                  >
-                    {session.is_published ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditForm(session)}
-                    className="p-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 transition-colors"
-                    title="Edit pertemuan"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeleteId(session.id)}
-                    className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-500 transition-colors"
-                    title="Hapus pertemuan"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -740,7 +861,7 @@ export default function ClassroomManager() {
                 <Trash2 className="w-6 h-6 text-red-500" />
               </div>
               <h3 className="font-bold text-gray-800 text-base mb-1">Hapus Pertemuan?</h3>
-              <p className="text-gray-500 text-xs mb-5">File asli di Google Drive Anda tetap aman; hanya daftar di web yang dihapus.</p>
+              <p className="text-gray-500 text-xs mb-5">File asli di Google Drive dan paket soal Anda tetap aman; hanya daftar pertemuan ini yang dihapus.</p>
               <div className="flex gap-2.5">
                 <button
                   type="button"
