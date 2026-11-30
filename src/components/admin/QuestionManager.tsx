@@ -13,6 +13,10 @@ import DocxImporter from './DocxImporter';
 const CATEGORIES: Category[] = ['TIU', 'TWK', 'TKP'];
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
 
+// Hanya tarik kolom publik exam_packages (TANPA kolom token) agar aman dengan penguncian kolom PostgreSQL
+const SAFE_PACKAGE_COLUMNS =
+  'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, created_at';
+
 const PACKAGE_REQUIREMENTS: Record<PackageType, Partial<Record<Category, number>>> = {
   MINI_TIU: { TIU: 35 },
   MINI_TWK: { TWK: 30 },
@@ -112,16 +116,21 @@ export default function QuestionManager() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const restoredEditRef = useRef<string>('');
 
-  // 1. Muat daftar paket & pulihkan otomatis paket terpilih dari URL (?pkg=...)
+  // 1. Muat daftar paket (tanpa kolom token) & pulihkan otomatis paket terpilih dari URL (?pkg=...)
   useEffect(() => {
     async function loadPackages() {
       setLoadingPkgs(true);
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('exam_packages')
-        .select('*')
+        .select(SAFE_PACKAGE_COLUMNS)
         .order('created_at');
+
+      if (error) {
+        console.error('Gagal memuat daftar paket di QuestionManager:', error);
+      }
+
       if (data) {
-        const pkgList = data as ExamPackage[];
+        const pkgList = data as unknown as ExamPackage[];
         setPackages(pkgList);
 
         const pkgIdFromUrl = searchParams.get('pkg');
