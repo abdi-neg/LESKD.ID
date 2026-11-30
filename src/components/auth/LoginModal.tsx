@@ -16,7 +16,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
-  const [adminCode, setAdminCode] = useState(''); // 🌟 STATE BARU UNTUK KODE RAHASIA
+  const [adminCode, setAdminCode] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -26,18 +26,20 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
   const isAdmin = mode.startsWith('admin');
   const isRegister = mode.endsWith('register');
 
-  // 🌟 KODE RAHASIA MASTER (Bisa kamu ganti kapan saja)
-  const SECRET_ADMIN_CODE = 'LESKD-ADMIN-2026';
-
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setError('');
     setLoading(true);
-    const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
+    const { error: authError } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
     if (authError) {
-      setError(authError.message === 'Invalid login credentials'
-        ? 'Email atau kata sandi salah.'
-        : authError.message);
+      setError(
+        authError.message === 'Invalid login credentials'
+          ? 'Email atau kata sandi salah.'
+          : authError.message
+      );
     }
     setLoading(false);
   }
@@ -45,77 +47,108 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    
-    if (!fullName.trim()) { setError('Nama lengkap tidak boleh kosong.'); return; }
-    
-    const isSuperAdmin = email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
 
-    // 🌟 VALIDASI KODE RAHASIA KHUSUS ADMIN
-    if (isAdmin && !isSuperAdmin) {
-      if (adminCode !== SECRET_ADMIN_CODE) {
-        setError('Kode Akses Admin tidak valid! Anda tidak berhak mendaftar sebagai Admin.');
-        return;
-      }
-    }
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim().toLowerCase();
 
-    setLoading(true);
-
-    const role = isSuperAdmin ? 'super_admin' : isAdmin ? 'admin' : 'participant';
-    const isApproved = isSuperAdmin;
-
-    const { data, error: signUpError } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        emailRedirectTo: window.location.origin,
-        data: { full_name: fullName, role },
-      },
-    });
-
-    if (signUpError) {
-      setError(signUpError.message);
-      setLoading(false);
+    if (!cleanName) {
+      setError('Nama lengkap tidak boleh kosong.');
       return;
     }
 
-    if (data.user) {
-      try {
-        await upsertProfile({
-          id: data.user.id,
-          full_name: fullName,
-          email,
-          role,
-          is_approved: isApproved,
-        });
-      } catch {
-        // profile upsert may fail before confirmation — non-fatal
-      }
-    }
+    const isSuperAdmin = cleanEmail === SUPER_ADMIN_EMAIL.toLowerCase();
+    setLoading(true);
 
-    setSuccessMsg(
-      isSuperAdmin
-        ? 'Akun Super Admin dibuat. Silakan cek email untuk verifikasi.'
-        : isAdmin
-        ? 'Pendaftaran Admin berhasil! Cek email untuk verifikasi, lalu tunggu persetujuan Super Admin.'
-        : 'Pendaftaran berhasil! Cek email untuk verifikasi, lalu tunggu persetujuan Admin.'
-    );
-    setLoading(false);
+    try {
+      // Validasi kode akses Admin di sisi server Supabase (tidak ditanam di frontend)
+      if (isAdmin && !isSuperAdmin) {
+        const cleanCode = adminCode.trim();
+        if (!cleanCode) {
+          setError('Kode Akses Admin wajib diisi.');
+          return;
+        }
+
+        const { data: isCodeValid, error: rpcError } = await supabase.rpc(
+          'verify_admin_access_code',
+          { p_code: cleanCode }
+        );
+
+        if (rpcError) {
+          console.error('Gagal memverifikasi kode akses admin:', rpcError);
+          setError('Sistem verifikasi kode admin belum siap. Hubungi Super Admin.');
+          return;
+        }
+
+        if (!isCodeValid) {
+          setError('Kode Akses Admin tidak valid! Anda tidak berhak mendaftar sebagai Admin.');
+          return;
+        }
+      }
+
+      const role = isSuperAdmin ? 'super_admin' : isAdmin ? 'admin' : 'participant';
+      const isApproved = isSuperAdmin;
+
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          emailRedirectTo: window.location.origin,
+          data: { full_name: cleanName, role },
+        },
+      });
+
+      if (signUpError) {
+        setError(signUpError.message);
+        return;
+      }
+
+      if (data.user) {
+        try {
+          await upsertProfile({
+            id: data.user.id,
+            full_name: cleanName,
+            email: cleanEmail,
+            role,
+            is_approved: isApproved,
+          });
+        } catch {
+          // profile upsert may fail before confirmation — non-fatal
+        }
+      }
+
+      setSuccessMsg(
+        isSuperAdmin
+          ? 'Akun Super Admin dibuat. Silakan cek email untuk verifikasi.'
+          : isAdmin
+            ? 'Pendaftaran Admin berhasil! Cek email untuk verifikasi, lalu tunggu persetujuan Super Admin.'
+            : 'Pendaftaran berhasil! Cek email untuk verifikasi, lalu tunggu persetujuan Admin.'
+      );
+    } catch (err) {
+      console.error('Gagal memproses pendaftaran:', err);
+      setError('Terjadi kendala jaringan saat mendaftar. Silakan coba lagi.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function handleForgotPassword(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    if (!email.trim()) { setError('Email tidak boleh kosong.'); return; }
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError('Email tidak boleh kosong.');
+      return;
+    }
     setLoading(true);
 
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
+    const { error: resetError } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
       redirectTo: `${window.location.origin}/update-password`,
     });
 
     if (resetError) {
       setError(resetError.message);
     } else {
-      setSuccessMsg('📩 Link pemulihan kata sandi telah dikirim! Silakan periksa kotak masuk atau folder spam email Anda.');
+      setSuccessMsg('Link pemulihan kata sandi telah dikirim! Silakan periksa kotak masuk atau folder spam email Anda.');
     }
     setLoading(false);
   }
@@ -124,7 +157,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
     setEmail('');
     setPassword('');
     setFullName('');
-    setAdminCode(''); // 🌟 RESET KODE RAHASIA
+    setAdminCode('');
     setError('');
     setSuccessMsg('');
     setShowPass(false);
@@ -161,11 +194,11 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                 </div>
                 <div>
                   <h2 className="text-white font-bold text-lg">
-                    {isForgotPass 
-                      ? 'Pulihkan Kata Sandi' 
-                      : (isRegister
+                    {isForgotPass
+                      ? 'Pulihkan Kata Sandi'
+                      : isRegister
                         ? (isAdmin ? 'Daftar Admin' : 'Daftar Peserta')
-                        : (isAdmin ? 'Login Admin' : 'Login Peserta'))}
+                        : (isAdmin ? 'Login Admin' : 'Login Peserta')}
                   </h2>
                   <p className="text-white/70 text-sm">LESKD.ID — Simulasi CAT CPNS</p>
                 </div>
@@ -198,7 +231,6 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
               </div>
             ) : (
               <form onSubmit={isForgotPass ? handleForgotPassword : (isRegister ? handleRegister : handleLogin)} className="space-y-4">
-                
                 {isForgotPass ? (
                   <div className="space-y-4">
                     <p className="text-xs text-gray-500 leading-relaxed mb-2">
@@ -232,7 +264,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                       </div>
                     )}
 
-                    {/* 🌟 KOLOM INPUT KODE RAHASIA (HANYA MUNCUL JIKA DAFTAR ADMIN) */}
+                    {/* Kolom Kode Akses Admin (diverifikasi melalui RPC Supabase) */}
                     {isRegister && isAdmin && (
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
