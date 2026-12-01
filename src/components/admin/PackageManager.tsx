@@ -38,6 +38,13 @@ interface QuestionCounts {
 
 type PerPackageCounts = Record<string, QuestionCounts>;
 
+interface PackageStatRow {
+  package_id: string;
+  tiu_count: number | string;
+  twk_count: number | string;
+  tkp_count: number | string;
+}
+
 const PKG_TYPES: PackageType[] = ['FULL', 'MINI_TWK', 'MINI_TIU', 'MINI_TKP', 'TO_SUBKATEGORI'];
 
 const TYPE_LABELS: Record<string, string> = {
@@ -318,45 +325,42 @@ export default function PackageManager() {
   const [copiedId, setCopiedId] = useState<string>('');
   const [perPkgCounts, setPerPkgCounts] = useState<PerPackageCounts>({});
 
-  async function loadQuestionCounts(pkgList: ExamPackage[]) {
-    if (pkgList.length === 0) return;
-
-    const counts: PerPackageCounts = {};
-    pkgList.forEach((p) => {
-      counts[p.id] = { TIU: 0, TWK: 0, TKP: 0 };
-    });
-
-    const { data, error } = await supabase
-      .from('package_stats')
-      .select('package_id, tiu_count, twk_count, tkp_count')
-      .in('package_id', pkgList.map((p) => p.id));
-
-    if (!error && data) {
-      data.forEach((row: any) => {
-        if (counts[row.package_id]) {
-          counts[row.package_id] = {
-            TIU: Number(row.tiu_count) || 0,
-            TWK: Number(row.twk_count) || 0,
-            TKP: Number(row.tkp_count) || 0,
-          };
-        }
-      });
-    }
-
-    setPerPkgCounts(counts);
-  }
-
   async function load() {
     try {
-      // Ambil daftar paket lengkap (termasuk token) via RPC khusus Admin yang terverifikasi
-      const { data, error } = await supabase.rpc('get_admin_exam_packages');
-      if (error) {
-        console.error('Gagal memuat paket via RPC Admin:', error);
+      // Tarik daftar paket (termasuk token) & statistik jumlah soal secara PARALEL (1x perjalanan jaringan)
+      const [pkgRes, statsRes] = await Promise.all([
+        supabase.rpc('get_admin_exam_packages'),
+        supabase.rpc('get_admin_package_stats'),
+      ]);
+
+      if (pkgRes.error) {
+        console.error('Gagal memuat paket via RPC Admin:', pkgRes.error);
         return;
       }
-      const pkgList = (data ?? []) as ExamPackage[];
+
+      const pkgList = (pkgRes.data ?? []) as ExamPackage[];
       setPackages(pkgList);
-      await loadQuestionCounts(pkgList);
+
+      const counts: PerPackageCounts = {};
+      pkgList.forEach((p) => {
+        counts[p.id] = { TIU: 0, TWK: 0, TKP: 0 };
+      });
+
+      if (!statsRes.error && Array.isArray(statsRes.data)) {
+        (statsRes.data as PackageStatRow[]).forEach((row) => {
+          if (counts[row.package_id]) {
+            counts[row.package_id] = {
+              TIU: Number(row.tiu_count) || 0,
+              TWK: Number(row.twk_count) || 0,
+              TKP: Number(row.tkp_count) || 0,
+            };
+          }
+        });
+      } else if (statsRes.error) {
+        console.error('Gagal memuat statistik soal via RPC Admin:', statsRes.error);
+      }
+
+      setPerPkgCounts(counts);
     } catch (err) {
       console.error(err);
     } finally {
@@ -407,11 +411,14 @@ export default function PackageManager() {
       token_updated_at: new Date().toISOString(),
     };
 
-    if (editId) {
-      await supabase.from('exam_packages').update(payload).eq('id', editId);
-    } else {
-      await supabase.from('exam_packages').insert(payload);
+    const { error } = editId
+      ? await supabase.from('exam_packages').update(payload).eq('id', editId)
+      : await supabase.from('exam_packages').insert(payload);
+
+    if (error) {
+      console.error('Gagal menyimpan paket ujian:', error);
     }
+
     setSaving(false);
     setShowForm(false);
     setEditId('');
@@ -424,10 +431,10 @@ export default function PackageManager() {
     const defaultDuration = getDefaultDurationForType(normType);
 
     setForm({
-      name: pkg.name,
-      description: pkg.description,
+      name: pkg.name ?? '',
+      description: pkg.description ?? '',
       package_type: normType,
-      token: pkg.token,
+      token: pkg.token ?? '',
       auto_refresh_token: false,
       is_active: pkg.is_active,
       duration_minutes: pkg.duration_minutes ? pkg.duration_minutes : defaultDuration,
@@ -441,33 +448,45 @@ export default function PackageManager() {
 
   async function updateToken(pkg: ExamPackage, newToken: string) {
     setPackages((prev) => prev.map((p) => (p.id === pkg.id ? { ...p, token: newToken } : p)));
-    await supabase
+    const { error } = await supabase
       .from('exam_packages')
       .update({ token: newToken, token_updated_at: new Date().toISOString() })
       .eq('id', pkg.id);
-    load();
+    if (error) {
+      console.error('Gagal memperbarui token:', error);
+      load();
+    }
   }
 
   async function toggleActive(pkg: ExamPackage) {
     const targetStatus = !pkg.is_active;
     setPackages((prev) => prev.map((p) => (p.id === pkg.id ? { ...p, is_active: targetStatus } : p)));
 
-    await supabase
+    const { error } = await supabase
       .from('exam_packages')
       .update({ is_active: targetStatus })
       .eq('id', pkg.id);
-
-    load();
+    if (error) {
+      console.error('Gagal mengubah status paket:', error);
+      load();
+    }
   }
 
   async function confirmDelete() {
     if (!deleteId) return;
-    await supabase.from('exam_packages').delete().eq('id', deleteId);
+    const targetId = deleteId;
     setDeleteId('');
-    load();
+    setPackages((prev) => prev.filter((p) => p.id !== targetId));
+
+    const { error } = await supabase.from('exam_packages').delete().eq('id', targetId);
+    if (error) {
+      console.error('Gagal menghapus paket:', error);
+      load();
+    }
   }
 
   function copyToken(pkg: ExamPackage) {
+    if (!pkg.token) return;
     navigator.clipboard.writeText(pkg.token);
     if (copiedId !== pkg.id) {
       setCopiedId(pkg.id);
