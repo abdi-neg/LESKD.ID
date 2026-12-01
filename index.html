@@ -2,19 +2,40 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    
-    <!-- 🌟 1. PERBAIKAN LOGO TAB (FAVICON) -->
-    <!-- Mengarah ke file favicon.png biru-putih yang Anda masukkan ke folder public -->
     <link rel="icon" type="image/png" href="/favicon.png" />
-    
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    
-    <!-- 🌟 2. PERBAIKAN NAMA TAB UTAMA -->
+
+    <!-- SEO & Identitas Utama LESKD.ID -->
     <title>LESKD.ID — Platform Tryout CAT CPNS & Kedinasan</title>
-    
-    <meta property="og:image" content="https://bolt.new/static/og_default.png" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="https://bolt.new/static/og_default.png" />
+    <meta
+      name="description"
+      content="Platform bimbingan belajar dan simulasi CAT SKD CPNS, Sekolah Kedinasan, serta PPPK berstandar BKN dengan soal HOTS, pembahasan lengkap, dan pemetaan kompetensi."
+    />
+
+    <!-- Pratinjau Link WhatsApp & Media Sosial (menggantikan default bolt.new) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://www.leskd.id/" />
+    <meta property="og:title" content="LESKD.ID — Platform Tryout CAT CPNS & Kedinasan" />
+    <meta
+      property="og:description"
+      content="Simulasi CAT SKD CPNS & Kedinasan berstandar BKN dengan bank soal HOTS TWK, TIU, TKP dan analisis skor real-time."
+    />
+    <meta property="og:image" content="https://www.leskd.id/favicon.png" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:image" content="https://www.leskd.id/favicon.png" />
+
+    <!-- KaTeX CDN + Preconnect untuk render rumus matematika TIU ($...$) -->
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+      crossorigin="anonymous"
+    />
+    <script
+      defer
+      src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+      crossorigin="anonymous"
+    ></script>
   </head>
   <body>
     <div id="root"></div>
