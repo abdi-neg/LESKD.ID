@@ -10,7 +10,8 @@ import {
   Shield,
   Heart,
   BookOpen,
-  Target
+  Target,
+  Zap
 } from 'lucide-react';
 
 export interface ExamHistoryRecord {
@@ -75,6 +76,12 @@ function calculateAccuracy(record: ExamHistoryRecord): number {
   return 0;
 }
 
+function getPaceColorClass(avgSec: number): string {
+  if (avgSec <= 54) return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  if (avgSec <= 70) return 'bg-amber-50 text-amber-700 border-amber-200';
+  return 'bg-rose-50 text-rose-700 border-rose-200';
+}
+
 export default function ExamHistory({ records, onViewDetails, onViewReview }: Props) {
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -88,10 +95,13 @@ export default function ExamHistory({ records, onViewDetails, onViewReview }: Pr
   };
 
   const formatDuration = (seconds: number) => {
+    if (!seconds || seconds <= 0) return '-';
     const hours = Math.floor(seconds / 3600);
     const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = Math.floor(seconds % 60);
     if (hours > 0) return `${hours}j ${minutes}m`;
-    return `${minutes}m`;
+    if (minutes > 0) return `${minutes}m ${secs}d`;
+    return `${secs}d`;
   };
 
   if (records.length === 0) {
@@ -112,13 +122,17 @@ export default function ExamHistory({ records, onViewDetails, onViewReview }: Pr
         const pkg = PACKAGE_ICON[normType] ?? PACKAGE_ICON.FULL;
         const Icon = pkg.icon;
         const accuracyPct = calculateAccuracy(record);
+        const avgSecPerQuestion =
+          record.duration_seconds > 0 && record.questions_total > 0
+            ? Math.round(record.duration_seconds / record.questions_total)
+            : null;
 
         return (
           <motion.div
             key={record.id}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.05 }}
+            transition={{ delay: Math.min(i * 0.04, 0.25) }}
             className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 hover:shadow-md transition-shadow"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -157,6 +171,14 @@ export default function ExamHistory({ records, onViewDetails, onViewReview }: Pr
                         }`}
                       >
                         {record.passed ? 'Lulus' : 'Belum Lulus'}
+                      </span>
+                    )}
+                    {avgSecPerQuestion !== null && (
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md border ${getPaceColorClass(avgSecPerQuestion)}`}
+                      >
+                        <Zap className="w-3 h-3" />
+                        {avgSecPerQuestion} d/soal
                       </span>
                     )}
                   </div>
