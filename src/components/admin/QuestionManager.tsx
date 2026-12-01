@@ -4,14 +4,16 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Plus, Trash2, Edit3, Check, X, Search, Filter,
   BookOpen, Image, Loader2, RefreshCw, FileUp, Package, ChevronDown,
-  AlertCircle, Upload
+  AlertCircle, Upload, Eye
 } from 'lucide-react';
 import { Question, Category, AnswerOption, ExamPackage, PackageType, OptionType } from '../../types';
 import { supabase } from '../../lib/supabase';
 import DocxImporter from './DocxImporter';
+import MathText from '../common/MathText';
 
 const CATEGORIES: Category[] = ['TIU', 'TWK', 'TKP'];
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
+const PAGE_SIZE = 25;
 
 // Hanya tarik kolom publik exam_packages (TANPA kolom token) agar aman dengan penguncian kolom PostgreSQL
 const SAFE_PACKAGE_COLUMNS =
@@ -94,9 +96,10 @@ export default function QuestionManager() {
   const [editId, setEditId] = useState<any>(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
   const [filterCat, setFilterCat] = useState<string>('ALL');
   const [search, setSearch] = useState('');
-  const [deleteId, setDeleteId] = useState<any>(null);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const [imageFile, setImageFile] = useState<any>(null);
   const [imagePreview, setImagePreview] = useState<any>(null);
@@ -149,12 +152,16 @@ export default function QuestionManager() {
   async function loadQuestions() {
     if (!selectedPkg) return;
     setLoading(true);
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('questions')
       .select('*')
       .eq('package_id', selectedPkg.id)
       .order('category')
       .order('created_at');
+
+    if (error) {
+      console.error('Gagal memuat soal paket:', error);
+    }
     if (data) setQuestions(data as unknown as Question[]);
     setLoading(false);
   }
@@ -164,23 +171,29 @@ export default function QuestionManager() {
       setQuestions([]);
       setSearch('');
       setFilterCat('ALL');
+      setVisibleCount(PAGE_SIZE);
       loadQuestions();
 
       if (selectedPkg.package_type === 'MINI_TIU') {
-        setForm(prev => ({ ...prev, category: 'TIU' }));
+        setForm((prev) => ({ ...prev, category: 'TIU' }));
       } else if (selectedPkg.package_type === 'MINI_TWK') {
-        setForm(prev => ({ ...prev, category: 'TWK' }));
+        setForm((prev) => ({ ...prev, category: 'TWK' }));
       } else if (selectedPkg.package_type === 'MINI_TKP') {
-        setForm(prev => ({ ...prev, category: 'TKP' }));
+        setForm((prev) => ({ ...prev, category: 'TKP' }));
       } else if (selectedPkg.package_type === 'TO_SUBKATEGORI') {
-        setForm(prev => ({ ...prev, category: 'TWK' }));
+        setForm((prev) => ({ ...prev, category: 'TWK' }));
       } else {
-        setForm(prev => ({ ...prev, category: 'TIU' }));
+        setForm((prev) => ({ ...prev, category: 'TIU' }));
       }
     } else {
       setQuestions([]);
     }
   }, [selectedPkg]);
+
+  // Reset jumlah tampilan per halaman setiap kali filter kategori atau pencarian berubah
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [filterCat, search]);
 
   // 2. Pulihkan otomatis form Edit Soal jika URL memiliki &edit=<id_soal> saat di-refresh
   useEffect(() => {
@@ -209,11 +222,15 @@ export default function QuestionManager() {
 
   const filtered = questions.filter((q) => {
     const matchCat = filterCat === 'ALL' ? true : q.category === filterCat;
-    const qTextMatch = q.question_text.toLowerCase().includes(search.toLowerCase());
-    const subTextMatch = q.sub_category ? q.sub_category.toLowerCase().includes(search.toLowerCase()) : false;
+    const lowerSearch = search.toLowerCase();
+    const qTextMatch = (q.question_text ?? '').toLowerCase().includes(lowerSearch);
+    const subTextMatch = q.sub_category ? q.sub_category.toLowerCase().includes(lowerSearch) : false;
     const matchSearch = qTextMatch ? true : subTextMatch;
     return matchCat && matchSearch;
   });
+
+  const visibleQuestions = filtered.slice(0, visibleCount);
+  const remainingCount = Math.max(0, filtered.length - visibleQuestions.length);
 
   function handleSelectPackage(pkg: ExamPackage) {
     restoredEditRef.current = '';
@@ -221,6 +238,7 @@ export default function QuestionManager() {
     setPkgDropdownOpen(false);
     setShowForm(false);
     setEditId(null);
+    setFormError('');
     setShowImporter(false);
     setSearchParams({ pkg: String(pkg.id) }, { replace: true });
   }
@@ -256,15 +274,15 @@ export default function QuestionManager() {
   function handleOptImageChange(e: React.ChangeEvent<HTMLInputElement>, optKey: string) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setOptImageFiles(prev => ({ ...prev, [optKey]: file }));
-    setOptImagePreviews(prev => ({ ...prev, [optKey]: URL.createObjectURL(file) }));
+    setOptImageFiles((prev) => ({ ...prev, [optKey]: file }));
+    setOptImagePreviews((prev) => ({ ...prev, [optKey]: URL.createObjectURL(file) }));
   }
 
   function removeOptImage(optKey: string) {
-    setOptImageFiles(prev => ({ ...prev, [optKey]: null }));
-    setOptImagePreviews(prev => ({ ...prev, [optKey]: null }));
+    setOptImageFiles((prev) => ({ ...prev, [optKey]: null }));
+    setOptImagePreviews((prev) => ({ ...prev, [optKey]: null }));
     const fieldName = `option_${optKey.toLowerCase()}` as keyof typeof form;
-    setForm(prev => ({ ...prev, [fieldName]: '' }));
+    setForm((prev) => ({ ...prev, [fieldName]: '' }));
   }
 
   async function uploadImage(file: File): Promise<any> {
@@ -282,6 +300,7 @@ export default function QuestionManager() {
     e.preventDefault();
     if (!selectedPkg) return;
     setSaving(true);
+    setFormError('');
 
     let imageUrl = form.image_url;
     let explanationImageUrl = form.explanation_image_url;
@@ -327,29 +346,35 @@ export default function QuestionManager() {
       package_id: selectedPkg.id
     };
 
-    if (editId) {
-      await supabase.from('questions').update(payload).eq('id', editId);
-    } else {
-      await supabase.from('questions').insert(payload);
-    }
+    const { error } = editId
+      ? await supabase.from('questions').update(payload).eq('id', editId)
+      : await supabase.from('questions').insert(payload);
 
     setSaving(false);
+
+    if (error) {
+      console.error('Gagal menyimpan soal:', error);
+      setFormError(`Gagal menyimpan soal: ${error.message}`);
+      return;
+    }
+
     cancelForm();
     loadQuestions();
   }
 
   function openEditForm(q: any, syncUrl = true) {
+    setFormError('');
     setForm({
       category: q.category,
       sub_category: q.sub_category ?? 'Umum',
-      question_text: q.question_text,
-      option_a: q.option_a,
-      option_b: q.option_b,
-      option_c: q.option_c,
-      option_d: q.option_d,
-      option_e: q.option_e,
-      correct_answer: q.correct_answer,
-      explanation: q.explanation,
+      question_text: q.question_text ?? '',
+      option_a: q.option_a ?? '',
+      option_b: q.option_b ?? '',
+      option_c: q.option_c ?? '',
+      option_d: q.option_d ?? '',
+      option_e: q.option_e ?? '',
+      correct_answer: q.correct_answer ?? 'A',
+      explanation: q.explanation ?? '',
       image_url: q.image_url ?? null,
       explanation_image_url: q.explanation_image_url ?? null,
       option_type: q.option_type ?? 'text',
@@ -367,7 +392,7 @@ export default function QuestionManager() {
 
     const initialPreviews: Record<string, any> = { A: null, B: null, C: null, D: null, E: null };
     if (q.option_type === 'image') {
-      OPTIONS.forEach(opt => {
+      OPTIONS.forEach((opt) => {
         initialPreviews[opt] = q[`option_${opt.toLowerCase()}`] ?? null;
       });
     }
@@ -387,18 +412,22 @@ export default function QuestionManager() {
   }
 
   async function confirmDelete(id: string) {
-    await supabase.from('questions').delete().eq('id', id);
+    const { error } = await supabase.from('questions').delete().eq('id', id);
+    if (error) {
+      console.error('Gagal menghapus soal:', error);
+      return;
+    }
     if (String(editId) === String(id)) {
       cancelForm();
     }
-    setDeleteId(null);
-    loadQuestions();
+    setQuestions((prev) => prev.filter((item) => String(item.id) !== String(id)));
   }
 
   function cancelForm() {
     restoredEditRef.current = '';
     setShowForm(false);
     setEditId(null);
+    setFormError('');
     setForm(emptyForm);
     setImageFile(null);
     setImagePreview(null);
@@ -424,7 +453,7 @@ export default function QuestionManager() {
           <h2 className="text-2xl font-bold text-gray-800">Kelola Soal</h2>
           <p className="text-gray-500 text-sm mt-0.5">Pilih paket terlebih dahulu untuk mengelola soal</p>
         </div>
-        <button onClick={() => { if (selectedPkg) loadQuestions(); }} className="text-gray-400 hover:text-gray-600 transition-colors">
+        <button onClick={() => { if (selectedPkg) loadQuestions(); }} className="text-gray-400 hover:text-gray-600 transition-colors" title="Muat ulang daftar soal">
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
@@ -527,14 +556,15 @@ export default function QuestionManager() {
               className={`flex items-center gap-2 font-semibold px-4 py-2.5 rounded-xl transition-colors text-sm ${showImporter ? 'bg-amber-600 text-white' : 'bg-amber-500 hover:bg-amber-600 text-white'}`}
             >
               <FileUp className="w-4 h-4" />
-              Import Word
+              Import Teks / Word
             </motion.button>
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               onClick={() => {
                 restoredEditRef.current = '';
-                setForm(prev => ({ ...emptyForm, category: prev.category }));
+                setFormError('');
+                setForm((prev) => ({ ...emptyForm, category: prev.category }));
                 setEditId(null);
                 setImageFile(null);
                 setImagePreview(null);
@@ -583,6 +613,13 @@ export default function QuestionManager() {
                     <span className="text-sm font-semibold text-[#1e3a8a]">{selectedPkg.name}</span>
                   </div>
 
+                  {formError && (
+                    <div className="mb-4 flex items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-xs text-red-700 font-medium">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                      <span>{formError}</span>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1.5">Kategori</label>
@@ -630,7 +667,9 @@ export default function QuestionManager() {
                   </div>
 
                   <div className="mb-4">
-                    <label className="block text-sm font-medium text-gray-700 mb-1.5">Teks Pertanyaan</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                      Teks Pertanyaan <span className="text-xs font-normal text-gray-400">(gunakan $...$ untuk rumus matematika)</span>
+                    </label>
                     <textarea
                       value={form.question_text}
                       onChange={(e) => setForm({ ...form, question_text: e.target.value })}
@@ -639,6 +678,16 @@ export default function QuestionManager() {
                       placeholder="Masukkan pertanyaan di sini..."
                       className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a] resize-none"
                     />
+                    {form.question_text.includes('$') && (
+                      <div className="mt-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2.5">
+                        <p className="text-[11px] font-bold text-[#1e3a8a] flex items-center gap-1 mb-1">
+                          <Eye className="w-3.5 h-3.5" /> Pratinjau Rumus Soal:
+                        </p>
+                        <div className="text-sm text-gray-800 leading-relaxed whitespace-pre-wrap overflow-x-auto">
+                          <MathText text={form.question_text} />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Upload Gambar Soal */}
@@ -680,6 +729,7 @@ export default function QuestionManager() {
                       const keyTxt = `option_${opt.toLowerCase()}` as keyof typeof form;
                       const keyPts = `points_${opt.toLowerCase()}` as keyof typeof form;
                       const isCorrect = opt === form.correct_answer && form.category !== 'TKP';
+                      const textVal = String(form[keyTxt] ?? '');
 
                       return (
                         <div key={opt} className={`p-3 rounded-2xl border ${isCorrect ? 'border-[#10b981] bg-emerald-50' : 'border-gray-200'}`}>
@@ -701,16 +751,24 @@ export default function QuestionManager() {
                                       <input type="file" accept="image/*" onChange={(e) => handleOptImageChange(e, opt)} className="hidden" />
                                     </label>
                                   )}
-                                  <input type="hidden" value={form[keyTxt] as string} required={!optImagePreviews[opt]} />
+                                  <input type="hidden" value={textVal} required={!optImagePreviews[opt]} />
                                 </div>
                               ) : (
-                                <input
-                                  value={form[keyTxt] as string}
-                                  onChange={(e) => setForm({ ...form, [keyTxt]: e.target.value })}
-                                  required
-                                  placeholder={`Isi teks opsi ${opt}`}
-                                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm bg-white"
-                                />
+                                <>
+                                  <input
+                                    value={textVal}
+                                    onChange={(e) => setForm({ ...form, [keyTxt]: e.target.value })}
+                                    required
+                                    placeholder={`Isi teks opsi ${opt}`}
+                                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm bg-white"
+                                  />
+                                  {textVal.includes('$') && (
+                                    <div className="mt-1.5 px-2.5 py-1.5 bg-white/80 border border-gray-200/80 rounded-lg text-xs text-gray-700 overflow-x-auto">
+                                      <span className="text-[10px] font-bold text-gray-400 mr-1.5">Pratinjau:</span>
+                                      <MathText text={textVal} />
+                                    </div>
+                                  )}
+                                </>
                               )}
                             </div>
                             {form.category === 'TKP' && (
@@ -746,6 +804,16 @@ export default function QuestionManager() {
                       placeholder="Jelaskan mengapa jawaban tersebut benar..."
                       className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm resize-none"
                     />
+                    {form.explanation.includes('$') && (
+                      <div className="mt-2 bg-blue-50/60 border border-blue-100 rounded-xl px-3.5 py-2.5">
+                        <p className="text-[11px] font-bold text-[#1e3a8a] flex items-center gap-1 mb-1">
+                          <Eye className="w-3.5 h-3.5" /> Pratinjau Pembahasan:
+                        </p>
+                        <div className="text-xs text-gray-700 leading-relaxed whitespace-pre-wrap overflow-x-auto">
+                          <MathText text={form.explanation} />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Komponen Upload Gambar Pembahasan */}
@@ -783,7 +851,7 @@ export default function QuestionManager() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari teks soal atau sub-materi..." className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-xl" />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Filter className="w-4 h-4 text-gray-400" />
               {(['ALL', ...CATEGORIES] as const).map((cat) => (
                 <button key={cat} onClick={() => setFilterCat(cat)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${filterCat === cat ? 'bg-[#1e3a8a] text-white' : 'bg-gray-100 text-gray-600'}`}>
@@ -793,44 +861,119 @@ export default function QuestionManager() {
             </div>
           </div>
 
-          {/* Questions List */}
-          <div className="space-y-3">
-            {filtered.map((q: any, i) => (
-              <motion.div key={q.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.02 }} className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-2 flex-wrap">
-                      <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${catColors[q.category]}`}>{q.category}</span>
-
-                      <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-gray-100 text-gray-600 border border-gray-200/60 uppercase tracking-wide">
-                        {q.sub_category ? q.sub_category : 'Umum'}
-                      </span>
-
-                      <span className="text-xs text-gray-400">#{q.id.slice(0, 8)}</span>
-                    </div>
-                    <p className="text-sm text-gray-700 font-medium line-clamp-2">{q.question_text}</p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {OPTIONS.map((opt) => {
-                        const val = q[`option_${opt.toLowerCase()}` as keyof Question] as string;
-                        const isCorrect = opt === q.correct_answer && q.category !== 'TKP';
-                        const pts = q[`points_${opt.toLowerCase()}` as any];
-                        return (
-                          <span key={opt} className={`text-xs px-2 py-0.5 rounded-md ${isCorrect ? 'bg-[#10b981] text-white font-semibold' : 'bg-gray-100 text-gray-500'}`}>
-                            {opt}: {val?.slice(0, 15)}{val?.length > 15 ? '...' : ''}
-                            {q.category === 'TKP' && <b className="ml-1 text-amber-700">({pts ?? 0}p)</b>}
-                          </span>
-                        );
-                      })}
-                    </div>
+          {/* Questions List (tanpa stagger delay + pagination 25 item agar instan pada paket 110 soal) */}
+          {loading ? (
+            <div className="space-y-3">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="bg-white rounded-2xl border border-gray-100 p-5 space-y-3 animate-pulse">
+                  <div className="flex gap-2">
+                    <div className="h-5 w-14 bg-gray-100 rounded-full" />
+                    <div className="h-5 w-28 bg-gray-100 rounded-full" />
                   </div>
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <button onClick={() => openEditForm(q, true)} className="w-8 h-8 bg-blue-50 text-blue-600 rounded-lg flex items-center justify-center"><Edit3 className="w-4 h-4" /></button>
-                    <button onClick={() => { if (confirm('Hapus soal ini?')) confirmDelete(q.id); }} className="w-8 h-8 bg-red-50 text-red-500 rounded-lg flex items-center justify-center"><Trash2 className="w-4 h-4" /></button>
+                  <div className="h-4 w-3/4 bg-gray-100 rounded" />
+                  <div className="h-4 w-1/2 bg-gray-100 rounded" />
+                </div>
+              ))}
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="text-center py-12 bg-white rounded-2xl border border-dashed border-gray-200 text-gray-400 text-sm">
+              {questions.length === 0
+                ? 'Belum ada soal di paket ini. Gunakan tombol "Import Teks / Word" atau "Tambah Soal".'
+                : 'Tidak ada soal yang cocok dengan filter atau pencarian saat ini.'}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {visibleQuestions.map((q: any, idx: number) => (
+                <div key={q.id} className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 hover:border-gray-200 transition-colors">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-2 flex-wrap">
+                        <span className="text-xs font-bold text-gray-400">#{idx + 1}</span>
+                        <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${catColors[q.category]}`}>{q.category}</span>
+
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-gray-100 text-gray-600 border border-gray-200/60 uppercase tracking-wide">
+                          {q.sub_category ? q.sub_category : 'Umum'}
+                        </span>
+
+                        <span className="text-xs text-gray-400">{String(q.id).slice(0, 8)}</span>
+                      </div>
+
+                      <div className="text-sm text-gray-700 font-medium line-clamp-3 leading-relaxed overflow-x-auto">
+                        <MathText text={q.question_text} />
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {OPTIONS.map((opt) => {
+                          const rawVal = String(q[`option_${opt.toLowerCase()}` as keyof Question] ?? '');
+                          const trimmedVal = rawVal.trim();
+                          const isImgOpt = q.option_type === 'image' || trimmedVal.startsWith('http://') || trimmedVal.startsWith('https://');
+                          const hasMath = !isImgOpt && rawVal.includes('$');
+                          const isCorrect = opt === q.correct_answer && q.category !== 'TKP';
+                          const pts = q[`points_${opt.toLowerCase()}` as any];
+
+                          return (
+                            <span
+                              key={opt}
+                              className={`text-xs px-2.5 py-1 rounded-md inline-flex items-center gap-1 max-w-full ${
+                                isCorrect ? 'bg-[#10b981] text-white font-semibold' : 'bg-gray-100 text-gray-600'
+                              }`}
+                            >
+                              <span className="font-bold flex-shrink-0">{opt}:</span>
+                              {isImgOpt ? (
+                                <span className="italic opacity-80">[Gambar]</span>
+                              ) : hasMath ? (
+                                <span className="truncate max-w-[220px]">
+                                  <MathText text={rawVal} />
+                                </span>
+                              ) : (
+                                <span className="truncate max-w-[180px]">
+                                  {rawVal}
+                                </span>
+                              )}
+                              {q.category === 'TKP' && (
+                                <b className={`ml-0.5 flex-shrink-0 ${isCorrect ? 'text-white' : 'text-amber-700'}`}>
+                                  ({pts ?? 0}p)
+                                </b>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <button onClick={() => openEditForm(q, true)} className="w-8 h-8 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg flex items-center justify-center transition-colors" title="Edit soal">
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button onClick={() => { if (confirm('Hapus soal ini?')) confirmDelete(q.id); }} className="w-8 h-8 bg-red-50 hover:bg-red-100 text-red-500 rounded-lg flex items-center justify-center transition-colors" title="Hapus soal">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </motion.div>
-            ))}
-          </div>
+              ))}
+
+              {/* Kontrol Pagination agar halaman 110 soal tetap ringan */}
+              {remainingCount > 0 && (
+                <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                    className="px-4 py-2.5 rounded-xl bg-white border border-gray-200 hover:border-[#1e3a8a] text-sm font-semibold text-[#1e3a8a] shadow-sm transition-colors"
+                  >
+                    Tampilkan {Math.min(PAGE_SIZE, remainingCount)} Soal Berikutnya ({remainingCount} tersisa)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount(filtered.length)}
+                    className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-600 transition-colors"
+                  >
+                    Tampilkan Semua ({filtered.length})
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
