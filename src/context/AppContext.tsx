@@ -442,11 +442,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const fetchExamSnapshot = useCallback(async (resultId: string) => {
+  const const fetchExamSnapshot = useCallback(async (resultId: string) => {
     try {
       const { data, error } = await supabase
         .from('exam_results')
-        .select('review_snapshot, diagnostic_breakdown')
+        .select(
+          'id, user_name, package_name, package_type, total_score, score_tiu, score_twk, score_tkp, questions_correct, questions_total, duration_seconds, passed, completed_at, review_snapshot, diagnostic_breakdown'
+        )
         .eq('id', resultId)
         .single();
 
