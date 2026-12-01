@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion'; 
+import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronLeft, ChevronRight, Flag, Send, Menu, X, AlertCircle, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { AnswerOption } from '../../types';
 import ExamTimer from './ExamTimer';
 import QuestionNavigator from './QuestionNavigator';
+import MathText from '../common/MathText';
 
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
 const MAX_VIOLATIONS = 3;
@@ -23,51 +24,45 @@ export function ExamEngine() {
   // 🧠 MESIN UTAMA: KALKULATOR DIAGNOSTIC ANALYTICS
   // ==================================================
   const handleSubmit = useCallback(() => {
-    console.log("⚡ [RADAR ENGINE] Fungsi handleSubmit di ExamEngine RESMI DIEKSEKUSI!"); 
-    
+    console.log("⚡ [RADAR ENGINE] Fungsi handleSubmit di ExamEngine RESMI DIEKSEKUSI!");
+
     // Proses kalkulasi kelemahan sub-materi secara mikro sebelum dikirim ke database
     const diagnosticBreakdown = (() => {
       if (!session) return {};
-      
+
       const breakdown: Record<string, { correct: number; total: number; percentage: number }> = {};
-      
+
       session.questions.forEach((q) => {
-        // Gunakan nama sub_category dari database, jika kosong arahkan ke 'Umum'
         const subCat = q.sub_category || 'Umum';
         const userAnswer = session.answers[q.id];
         const selected = userAnswer?.selectedAnswer;
-        
-        // Inisialisasi cetakan objek jika sub-materi baru pertama kali terbaca
+
         if (!breakdown[subCat]) {
           breakdown[subCat] = { correct: 0, total: 0, percentage: 0 };
         }
-        
+
         if (q.category === 'TKP') {
-          // Khusus TKP: correct = jumlah poin didapat, total = jumlah poin maksimal (5 poin per soal)
           const points = selected ? (q as any)[`points_${selected.toLowerCase()}`] || 0 : 0;
           breakdown[subCat].correct += points;
           breakdown[subCat].total += 5;
         } else {
-          // TIU & TWK: correct = 1 jika benar, total = 1 per soal
           const isCorrect = selected === q.correct_answer;
           breakdown[subCat].correct += isCorrect ? 1 : 0;
           breakdown[subCat].total += 1;
         }
       });
-      
-      // Hitung nilai akhir persentase penguasaan bab (Math.round untuk pembulatan angka)
+
       Object.keys(breakdown).forEach((key) => {
         const item = breakdown[key];
         item.percentage = item.total > 0 ? Math.round((item.correct / item.total) * 100) : 0;
       });
-      
+
       return breakdown;
     })();
 
-    // Kirimkan hasil analisis mikro ini ke dalam fungsi submit global AppContext
     submitExamSession(diagnosticBreakdown);
     setConfirmSubmit(false);
-  }, [session, submitExamSession]); 
+  }, [session, submitExamSession]);
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -104,10 +99,12 @@ export function ExamEngine() {
     setShowCheatModal(false);
   }
 
-  if (!session) return null;
+  if (!session || !session.questions || session.questions.length === 0) return null;
 
   const { questions, answers, currentQuestionIndex, examType } = session;
   const currentQuestion = questions[currentQuestionIndex];
+  if (!currentQuestion) return null;
+
   const currentAnswer = answers[currentQuestion.id];
 
   const totalQuestions = questions.length;
@@ -117,7 +114,13 @@ export function ExamEngine() {
   function handleAnswer(option: AnswerOption) {
     dispatch({
       type: 'ANSWER_QUESTION',
-      payload: { questionId: currentQuestion.id, answers: { ...answers, [currentQuestion.id]: { ...currentAnswer, selectedAnswer: option } } },
+      payload: {
+        questionId: currentQuestion.id,
+        answers: {
+          ...answers,
+          [currentQuestion.id]: { ...currentAnswer, selectedAnswer: option },
+        },
+      },
     });
   }
 
@@ -145,7 +148,6 @@ export function ExamEngine() {
     E: currentQuestion.option_e,
   };
 
-  // 🌟 UBAH WARNA TKP MENJADI AMBER AGAR KONSISTEN
   const categoryColors: Record<string, string> = {
     TIU: 'bg-blue-100 text-blue-700 font-semibold',
     TWK: 'bg-emerald-100 text-emerald-700 font-semibold',
@@ -154,11 +156,11 @@ export function ExamEngine() {
 
   return (
     <div className="h-screen bg-gray-50 flex flex-col select-none antialiased text-gray-800 overflow-hidden">
-      
+
       {/* HEADER NAVIGASI UJIAN */}
       <header className="bg-white border-b border-gray-200 shrink-0 px-4 h-16 flex items-center justify-between shadow-sm z-40">
         <div className="flex items-center gap-3">
-          <button 
+          <button
             onClick={() => setSidebarOpen(!sidebarOpen)}
             className="p-2 hover:bg-gray-100 rounded-lg lg:hidden transition-colors"
           >
@@ -185,11 +187,11 @@ export function ExamEngine() {
 
       {/* AREA UTAMA */}
       <div className="flex-1 flex overflow-hidden relative">
-        
+
         {/* AREA UTAMA: SOAL & JAWABAN */}
         <main className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8">
           <div className="max-w-3xl mx-auto space-y-6">
-            
+
             {/* ATRIBUT SOAL DAN KATEGORI */}
             <div className="flex items-center justify-between bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex-wrap gap-2">
               <div className="flex items-center gap-2 flex-wrap">
@@ -218,9 +220,9 @@ export function ExamEngine() {
                   <img src={currentQuestion.image_url} alt="Ilustrasi Soal" className="max-h-64 object-contain" />
                 </div>
               )}
-              <p className="text-gray-800 text-[16px] leading-relaxed whitespace-pre-wrap font-medium">
-                {currentQuestion.question_text}
-              </p>
+              <div className="text-gray-800 text-[16px] leading-relaxed whitespace-pre-wrap font-medium overflow-x-auto">
+                <MathText text={currentQuestion.question_text} />
+              </div>
             </div>
 
             {/* DAFTAR PILIHAN JAWABAN */}
@@ -228,7 +230,8 @@ export function ExamEngine() {
               {OPTIONS.map((option) => {
                 const isSelected = currentAnswer?.selectedAnswer === option;
                 const optionText = optionLabels[option] || '';
-                const isImage = optionText.startsWith('http://') || optionText.startsWith('https://');
+                const trimmedOption = optionText.trim();
+                const isImage = trimmedOption.startsWith('http://') || trimmedOption.startsWith('https://');
 
                 return (
                   <button
@@ -247,20 +250,20 @@ export function ExamEngine() {
                     }`}>
                       {option}
                     </span>
-                    
-                    <div className="flex-1 flex flex-col gap-2">
+
+                    <div className="flex-1 min-w-0 flex flex-col gap-2">
                       {!isImage ? (
-                        <span className={`text-[15px] leading-relaxed pt-0.5 ${isSelected ? 'text-indigo-900 font-medium' : 'text-gray-700'}`}>
-                          {optionText}
+                        <span className={`text-[15px] leading-relaxed pt-0.5 overflow-x-auto max-w-full ${isSelected ? 'text-indigo-900 font-medium' : 'text-gray-700'}`}>
+                          <MathText text={optionText} />
                         </span>
                       ) : (
                         <div className="rounded-lg overflow-hidden bg-gray-50 border max-w-full sm:max-w-md flex justify-start p-2 mt-1">
-                          <img 
-                            src={optionText} 
-                            alt={`Gambar Opsi ${option}`} 
+                          <img
+                            src={trimmedOption}
+                            alt={`Gambar Opsi ${option}`}
                             className="max-h-40 object-contain rounded"
-                            onError={(e) => {
-                              console.error(`Gagal memuat gambar opsi ${option}`, optionText);
+                            onError={() => {
+                              console.error(`Gagal memuat gambar opsi ${option}`, trimmedOption);
                             }}
                           />
                         </div>
@@ -306,7 +309,7 @@ export function ExamEngine() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            
+
             <div className="grid grid-cols-2 gap-2 text-center text-xs border-b pb-4 border-gray-100">
               <div className="bg-indigo-50 text-indigo-700 p-2 rounded-lg font-medium">
                 <div className="text-lg font-bold">{answeredCount}</div> Soal Terjawab
