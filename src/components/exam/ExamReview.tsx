@@ -15,6 +15,7 @@ import {
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import DiagnosticReport from './DiagnosticReport';
+import MathText from '../common/MathText';
 
 type AnswerOption = 'A' | 'B' | 'C' | 'D' | 'E';
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
@@ -30,12 +31,17 @@ function renderTextWithImages(text: any, isOption = false) {
   if (!text) return null;
   if (typeof text !== 'string') return text;
 
-  const cleanText = text.replace(/<[^>]*>?/gm, '').trim();
+  // Hanya bersihkan tag HTML asli agar tanda pertidaksamaan matematika (< dan >) tidak terhapus
+  const cleanText = text.replace(/<\/?[a-z][a-z0-9-]*(?:\s[^>]*)?>/gi, '').trim();
   const urlRegex = /(https?:\/\/[^\s]+)/g;
   const parts = cleanText.split(urlRegex);
 
   if (parts.length === 1) {
-    return <span className="whitespace-pre-wrap leading-relaxed">{cleanText}</span>;
+    return (
+      <span className="whitespace-pre-wrap leading-relaxed">
+        <MathText text={cleanText} />
+      </span>
+    );
   }
 
   const imageClass = isOption
@@ -69,7 +75,7 @@ function renderTextWithImages(text: any, isOption = false) {
             </a>
           );
         }
-        return <span key={i}>{part}</span>;
+        return <MathText key={i} text={part} />;
       })}
     </span>
   );
@@ -518,9 +524,9 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 className="text-base font-bold text-gray-800">Pembahasan &amp; Review Ujian</h1>
+            <h1 className="text-base font-bold text-gray-800">Pembahasan & Review Ujian</h1>
             <p className="text-xs text-gray-500">
-              {isAdmin ? 'Mode Tinjauan Admin' : 'Lembar Evaluasi Pribadi'} &bull; Menampilkan {filteredQuestions.length} dari {numberedQuestions.length} soal
+              {isAdmin ? 'Mode Tinjauan Admin' : 'Lembar Evaluasi Pribadi'} • Menampilkan {filteredQuestions.length} dari {numberedQuestions.length} soal
             </p>
           </div>
         </div>
