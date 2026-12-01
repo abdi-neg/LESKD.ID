@@ -265,3 +265,4 @@ export default function ExamHistory({ records, onViewDetails, onViewReview }: Pr
     </div>
   );
 }
+ 
