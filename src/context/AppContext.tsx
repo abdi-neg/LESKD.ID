@@ -442,7 +442,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const const fetchExamSnapshot = useCallback(async (resultId: string) => {
+  const fetchExamSnapshot = useCallback(async (resultId: string) => {
     try {
       const { data, error } = await supabase
         .from('exam_results')
