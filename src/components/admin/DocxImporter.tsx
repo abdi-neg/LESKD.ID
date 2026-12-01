@@ -1,9 +1,24 @@
 import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Upload, FileText, X, Check, AlertCircle, Download, Loader2, ChevronDown, ChevronUp, Eye, Package } from 'lucide-react';
+import {
+  Upload,
+  FileText,
+  X,
+  Check,
+  AlertCircle,
+  Download,
+  Loader2,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  Package,
+  ClipboardPaste,
+  Sparkles
+} from 'lucide-react';
 import mammoth from 'mammoth';
 import { Category, AnswerOption, PackageType } from '../../types';
 import { supabase } from '../../lib/supabase';
+import MathText from '../common/MathText';
 
 interface ParsedQuestion {
   category: Category;
@@ -166,6 +181,10 @@ function parseDocxText(rawText: string, category: Category): { questions: Parsed
   return { questions, errors };
 }
 
+function looksLikeTiuContent(rawText: string): boolean {
+  return /\\frac|\\sqrt|\\times|\\div|berhitung cepat|silogisme|deret|numerik|eksponen|aljabar/i.test(rawText);
+}
+
 function downloadTemplate(category: Category) {
   const fileUrl = `/templates/Template_${category}.docx`;
   const a = document.createElement('a');
@@ -179,12 +198,15 @@ function downloadTemplate(category: Category) {
 export default function DocxImporter({ packageId, packageType, onImported }: Props) {
   const allowedCategories = PKG_CATEGORIES[packageType] ?? ['TWK', 'TIU', 'TKP'];
   const [category, setCategory] = useState<Category>(allowedCategories[0]);
+  const [inputMode, setInputMode] = useState<'paste' | 'file'>('paste');
+  const [pastedText, setPastedText] = useState('');
+  const [lastRawText, setLastRawText] = useState('');
   const [parsedQuestions, setParsedQuestions] = useState<ParsedQuestion[]>([]);
   const [parseErrors, setParseErrors] = useState<string[]>([]);
   const [fileName, setFileName] = useState('');
   const [saving, setSaving] = useState(false);
-  const [savedCount, setSavedCount] = useState<any>(null);
-  const [expandedIdx, setExpandedIdx] = useState<any>(null);
+  const [savedCount, setSavedCount] = useState<number | null>(null);
+  const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
   const [parsing, setParsing] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -194,6 +216,30 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
       setCategory(nextAllowed[0]);
     }
   }, [packageType, category]);
+
+  function runParse(rawText: string, targetCategory: Category) {
+    if (!rawText.trim()) {
+      setParsedQuestions([]);
+      setParseErrors([]);
+      return;
+    }
+
+    const { questions, errors } = parseDocxText(rawText, targetCategory);
+    const withPkg = questions.map((q) => ({ ...q, package_id: packageId }));
+    setParsedQuestions(withPkg);
+    setParseErrors(errors);
+    setSavedCount(null);
+  }
+
+  function handleCategoryChange(nextCat: Category) {
+    setCategory(nextCat);
+    if (lastRawText.trim()) {
+      runParse(lastRawText, nextCat);
+    } else {
+      setParsedQuestions([]);
+      setParseErrors([]);
+    }
+  }
 
   async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -205,18 +251,27 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
     setParsing(true);
 
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      const result = await mammoth.extractRawText({ arrayBuffer });
-      const { questions, errors } = parseDocxText(result.value, category);
+      let extractedText = '';
+      if (file.name.toLowerCase().endsWith('.txt')) {
+        extractedText = await file.text();
+      } else {
+        const arrayBuffer = await file.arrayBuffer();
+        const result = await mammoth.extractRawText({ arrayBuffer });
+        extractedText = result.value;
+      }
 
-      const withPkg = questions.map((q) => ({ ...q, package_id: packageId }));
-      setParsedQuestions(withPkg);
-      setParseErrors(errors);
+      setLastRawText(extractedText);
+      runParse(extractedText, category);
     } catch {
       setParseErrors(['Gagal membaca file. Pastikan format file adalah .docx atau .txt yang valid.']);
     } finally {
       setParsing(false);
     }
+  }
+
+  function handleParsePastedText() {
+    setLastRawText(pastedText);
+    runParse(pastedText, category);
   }
 
   async function handleSave() {
@@ -231,7 +286,11 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
     if (!error) {
       setSavedCount(parsedQuestions.length);
       setParsedQuestions([]);
+      setParseErrors([]);
       setFileName('');
+      setPastedText('');
+      setLastRawText('');
+      setExpandedIdx(null);
       if (fileRef.current) fileRef.current.value = '';
       onImported();
     } else {
@@ -244,32 +303,70 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
     setParsedQuestions([]);
     setParseErrors([]);
     setFileName('');
+    setPastedText('');
+    setLastRawText('');
     setSavedCount(null);
+    setExpandedIdx(null);
     if (fileRef.current) fileRef.current.value = '';
   }
 
+  const showTiuWarning =
+    allowedCategories.includes('TIU') &&
+    category !== 'TIU' &&
+    lastRawText.length > 0 &&
+    looksLikeTiuContent(lastRawText);
+
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-6">
-      <div className="flex items-center justify-between mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 bg-[#1e3a8a]/10 rounded-xl flex items-center justify-center">
             <FileText className="w-5 h-5 text-[#1e3a8a]" />
           </div>
           <div>
-            <h3 className="font-bold text-gray-800">Import Soal dari Word</h3>
-            <p className="text-xs text-gray-500">Soal akan otomatis masuk ke paket yang sedang aktif</p>
+            <h3 className="font-bold text-gray-800">Import Soal (Teks LaTeX / Word)</h3>
+            <p className="text-xs text-gray-500">Mendukung rumus matematika $...$ (pecahan, akar, pangkat) secara otomatis</p>
           </div>
+        </div>
+
+        {/* Switch Mode: Tempel Teks vs Upload File Word */}
+        <div className="flex bg-gray-100 p-1 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setInputMode('paste')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              inputMode === 'paste'
+                ? 'bg-white text-[#1e3a8a] shadow-sm'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <ClipboardPaste className="w-3.5 h-3.5" />
+            Tempel Teks
+          </button>
+          <button
+            type="button"
+            onClick={() => setInputMode('file')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              inputMode === 'file'
+                ? 'bg-white text-[#1e3a8a] shadow-sm'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Upload Word (.docx)
+          </button>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-3 mb-4">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Package className="w-4 h-4 text-gray-400" />
           <span className="text-sm font-medium text-gray-700">Kategori soal:</span>
           {allowedCategories.map((cat) => (
             <button
               key={cat}
-              onClick={() => { setCategory(cat); reset(); }}
+              type="button"
+              onClick={() => handleCategoryChange(cat)}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors
                 ${category === cat ? CAT_COLORS[cat] + ' ring-2 ring-offset-1 ring-current' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
             >
@@ -281,6 +378,7 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
           )}
         </div>
         <button
+          type="button"
           onClick={() => downloadTemplate(category)}
           className="flex items-center gap-1.5 text-xs font-semibold text-[#1e3a8a] bg-[#1e3a8a]/10 hover:bg-[#1e3a8a]/20 px-3 py-1.5 rounded-lg transition-colors ml-auto"
         >
@@ -289,18 +387,72 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
         </button>
       </div>
 
-      {!fileName ? (
+      {/* Peringatan pintar jika soal TIU/Matematika tapi kategori masih TWK/TKP */}
+      {showTiuWarning && (
+        <div className="mb-4 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs text-amber-800">
+            <Sparkles className="w-4 h-4 text-amber-600 flex-shrink-0" />
+            <span>
+              Terdeteksi rumus matematika / materi TIU, tetapi kategori saat ini masih <strong>{category}</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleCategoryChange('TIU')}
+            className="text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg transition-colors"
+          >
+            Ubah ke TIU
+          </button>
+        </div>
+      )}
+
+      {inputMode === 'paste' ? (
+        <div className="space-y-3">
+          <textarea
+            value={pastedText}
+            onChange={(e) => setPastedText(e.target.value)}
+            rows={7}
+            placeholder={'Tempel blok soal berformat [SOAL], [SUB_KATEGORI], [A]-[E], [KUNCI], [PEMBAHASAN] di sini...\nRumus seperti $\\frac{3}{4}$ atau $4\\sqrt{5}$ akan langsung dirender otomatis.'}
+            className="w-full border border-gray-200 rounded-2xl p-4 text-xs font-mono text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a] bg-slate-50/50"
+          />
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-[11px] text-gray-400">
+              Tips: Untuk soal matematika, cukup tempel format <code>$...$</code> tanpa perlu mengubah ke Equation Word.
+            </p>
+            <div className="flex gap-2">
+              {pastedText && (
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="px-3.5 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-50"
+                >
+                  Bersihkan
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!pastedText.trim()}
+                onClick={handleParsePastedText}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1e3a8a] hover:bg-[#1e40af] text-white text-xs font-bold transition-colors disabled:opacity-50"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Proses & Pratinjau Soal
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : !fileName ? (
         <label className="flex flex-col items-center justify-center w-full h-32 border-2 border-dashed border-gray-300 rounded-2xl cursor-pointer hover:border-[#1e3a8a] hover:bg-blue-50/30 transition-colors">
           <Upload className="w-8 h-8 text-gray-300 mb-2" />
-          <span className="text-sm font-medium text-gray-500">Klik untuk upload file Word</span>
-          <span className="text-xs text-gray-400 mt-0.5">.docx — format sesuai template</span>
+          <span className="text-sm font-medium text-gray-500">Klik untuk upload file Word atau Teks</span>
+          <span className="text-xs text-gray-400 mt-0.5">.docx / .txt — gunakan teks $...$ untuk rumus (bukan Equation Word)</span>
           <input ref={fileRef} type="file" accept=".docx,.doc,.txt" onChange={handleFile} className="hidden" />
         </label>
       ) : (
         <div className="flex items-center gap-3 bg-blue-50 border border-blue-200 rounded-2xl px-4 py-3">
           <FileText className="w-5 h-5 text-[#1e3a8a] flex-shrink-0" />
           <span className="text-sm font-medium text-gray-700 flex-1 truncate">{fileName}</span>
-          <button onClick={reset} className="text-gray-400 hover:text-gray-600">
+          <button type="button" onClick={reset} className="text-gray-400 hover:text-gray-600">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -350,7 +502,7 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
             </div>
           </div>
 
-          <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
             {parsedQuestions.map((q, i) => (
               <div key={i} className="bg-gray-50 border border-gray-200 rounded-2xl overflow-hidden">
                 <button
@@ -361,7 +513,9 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
                   <span className="w-6 h-6 bg-[#1e3a8a] text-white rounded-full text-xs font-bold flex items-center justify-center flex-shrink-0">
                     {i + 1}
                   </span>
-                  <p className="text-sm text-gray-700 font-medium flex-1 line-clamp-1">{q.question_text}</p>
+                  <div className="text-sm text-gray-700 font-medium flex-1 line-clamp-2">
+                    <MathText text={q.question_text} />
+                  </div>
 
                   <span className="text-xs font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded border border-gray-300 flex-shrink-0 uppercase tracking-wide">
                     {q.sub_category}
@@ -390,9 +544,11 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
                           const isCorrect = category !== 'TKP' && opt === q.correct_answer;
 
                           return (
-                            <div key={opt} className={`flex gap-2 text-xs p-2 rounded-lg ${isCorrect ? 'bg-emerald-50 text-emerald-800 font-semibold' : 'text-gray-600'}`}>
+                            <div key={opt} className={`flex gap-2 text-xs p-2 rounded-lg items-center ${isCorrect ? 'bg-emerald-50 text-emerald-800 font-semibold' : 'text-gray-600'}`}>
                               <span className={`font-bold w-4 flex-shrink-0 ${isCorrect ? 'text-[#10b981]' : 'text-gray-400'}`}>{opt}.</span>
-                              <span className="flex-1">{val}</span>
+                              <span className="flex-1">
+                                <MathText text={val} />
+                              </span>
                               {category === 'TKP' && poinVal !== undefined && (
                                 <span className="bg-amber-50 text-amber-700 font-bold px-2 py-0.5 rounded border border-amber-200">
                                   {poinVal} Poin
@@ -402,9 +558,9 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
                           );
                         })}
                         {q.explanation && (
-                          <div className="mt-2 bg-[#1e3a8a]/5 rounded-lg p-2 text-xs text-gray-600">
+                          <div className="mt-2 bg-[#1e3a8a]/5 rounded-lg p-2.5 text-xs text-gray-700 leading-relaxed whitespace-pre-wrap">
                             <span className="font-semibold text-[#1e3a8a]">Pembahasan: </span>
-                            {q.explanation}
+                            <MathText text={q.explanation} />
                           </div>
                         )}
                       </div>
@@ -417,12 +573,14 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
 
           <div className="mt-4 flex gap-3 justify-end">
             <button
+              type="button"
               onClick={reset}
               className="px-4 py-2.5 rounded-xl border border-gray-200 text-gray-600 text-sm font-medium hover:bg-gray-50 transition-colors"
             >
               Batal
             </button>
             <motion.button
+              type="button"
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               onClick={handleSave}
