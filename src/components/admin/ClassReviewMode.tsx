@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import {
@@ -16,6 +16,7 @@ import {
   PenTool
 } from 'lucide-react';
 import HybridWhiteboard from './HybridWhiteboard';
+import MathText from '../common/MathText';
 
 interface StudentAnswer {
   name: string;
@@ -372,7 +373,7 @@ export default function ClassReviewMode() {
               </div>
 
               <div className="text-gray-800 text-lg mb-6 leading-relaxed whitespace-pre-wrap">
-                {q.question_text ?? q.questionText}
+                <MathText text={q.question_text ?? q.questionText} />
               </div>
               {q.image_url && (
                 <img src={q.image_url} alt="Soal" className="max-h-80 object-contain mb-6 rounded-2xl border border-gray-100 shadow-sm mx-auto" />
@@ -426,7 +427,7 @@ export default function ClassReviewMode() {
                           {opt.toUpperCase()}
                         </div>
                         <div className={`flex-1 pt-1.5 ${textStyle}`}>
-                          {text}
+                          <MathText text={text} />
                         </div>
                       </div>
                       {isTKP && (
@@ -450,7 +451,11 @@ export default function ClassReviewMode() {
                 Pembahasan Resmi
               </h3>
               <div className="text-gray-700 leading-relaxed whitespace-pre-wrap font-medium">
-                {q.explanation ? q.explanation : 'Belum ada pembahasan yang ditambahkan pada database soal ini.'}
+                {q.explanation ? (
+                  <MathText text={q.explanation} />
+                ) : (
+                  'Belum ada pembahasan yang ditambahkan pada database soal ini.'
+                )}
               </div>
               {q.explanation_image_url && (
                 <img src={q.explanation_image_url} alt="Pembahasan" className="mt-6 max-h-80 object-contain rounded-2xl border border-blue-200/50 shadow-sm mx-auto" />
