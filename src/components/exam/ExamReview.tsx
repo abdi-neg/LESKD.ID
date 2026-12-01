@@ -10,7 +10,12 @@ import {
   Search,
   ArrowLeft,
   AlertTriangle,
-  Loader2
+  Loader2,
+  Clock,
+  Zap,
+  Award,
+  Percent,
+  Trophy
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
@@ -21,10 +26,40 @@ type AnswerOption = 'A' | 'B' | 'C' | 'D' | 'E';
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
 const IMAGE_EXTENSIONS = ['.jpeg', '.jpg', '.gif', '.png', '.webp'];
 
+interface ReviewMeta {
+  user_name?: string;
+  package_name?: string;
+  package_type?: string;
+  total_score?: number;
+  score_tiu?: number;
+  score_twk?: number;
+  score_tkp?: number;
+  questions_correct?: number;
+  questions_total?: number;
+  duration_seconds?: number;
+  passed?: boolean;
+  completed_at?: string;
+}
+
+interface MistakeBadge {
+  num: number;
+  detail: string;
+}
+
 function isImageUrl(url: string): boolean {
   if (url.includes('supabase.co/storage')) return true;
   const cleanPath = url.toLowerCase().split('?')[0];
   return IMAGE_EXTENSIONS.some((ext) => cleanPath.endsWith(ext));
+}
+
+function formatDurationReadable(seconds: number): string {
+  const safeSec = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(safeSec / 3600);
+  const mins = Math.floor((safeSec % 3600) / 60);
+  const secs = safeSec % 60;
+  if (hrs > 0) return `${hrs}j ${mins}m ${secs}d`;
+  if (mins > 0) return `${mins}m ${secs}d`;
+  return `${secs}d`;
 }
 
 function renderTextWithImages(text: any, isOption = false) {
@@ -87,8 +122,15 @@ function resolveSelectedAnswer(answer: any): any {
   return answer.selectedAnswer ?? answer.answer ?? answer.user_answer ?? answer.selected_answer ?? null;
 }
 
-function QuestionCard({ question, answer, displayNumber, forceExpand }: any) {
+function QuestionCard({ question, answer, displayNumber, forceExpand, anchorId }: any) {
   const [localExpanded, setLocalExpanded] = useState(false);
+
+  useEffect(() => {
+    if (forceExpand) {
+      setLocalExpanded(true);
+    }
+  }, [forceExpand]);
+
   const expanded = forceExpand ? true : localExpanded;
 
   const qText = question?.question_text ?? question?.soal ?? question?.text ?? `Soal Nomor ${displayNumber}`;
@@ -133,7 +175,7 @@ function QuestionCard({ question, answer, displayNumber, forceExpand }: any) {
   const hasExplanation = Boolean(explanationText ? true : explanationImage);
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+    <div id={anchorId} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden scroll-mt-6">
       <button
         onClick={() => setLocalExpanded((v) => !v)}
         className="w-full p-4 flex items-start gap-3 text-left hover:bg-gray-50/50 transition-colors"
@@ -282,8 +324,33 @@ function QuestionCard({ question, answer, displayNumber, forceExpand }: any) {
   );
 }
 
+function extractMetaFromRow(row: any): ReviewMeta | null {
+  if (!row || typeof row !== 'object') return null;
+  const hasAnyMeta =
+    row.duration_seconds !== undefined ||
+    row.total_score !== undefined ||
+    row.package_name !== undefined ||
+    row.package_type !== undefined;
+  if (!hasAnyMeta) return null;
+
+  return {
+    user_name: row.user_name,
+    package_name: row.package_name,
+    package_type: row.package_type,
+    total_score: row.total_score !== undefined && row.total_score !== null ? Number(row.total_score) : undefined,
+    score_tiu: row.score_tiu !== undefined && row.score_tiu !== null ? Number(row.score_tiu) : undefined,
+    score_twk: row.score_twk !== undefined && row.score_twk !== null ? Number(row.score_twk) : undefined,
+    score_tkp: row.score_tkp !== undefined && row.score_tkp !== null ? Number(row.score_tkp) : undefined,
+    questions_correct: row.questions_correct !== undefined && row.questions_correct !== null ? Number(row.questions_correct) : undefined,
+    questions_total: row.questions_total !== undefined && row.questions_total !== null ? Number(row.questions_total) : undefined,
+    duration_seconds: row.duration_seconds !== undefined && row.duration_seconds !== null ? Number(row.duration_seconds) : undefined,
+    passed: typeof row.passed === 'boolean' ? row.passed : undefined,
+    completed_at: row.completed_at,
+  };
+}
+
 export function ExamReview({ questions: propQuestions, answers: propAnswers }: any) {
-  const { state, dispatch, fetchExamSnapshot } = useApp();
+  const { state, dispatch, fetchExamSnapshot, examHistory } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -294,13 +361,16 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [globalExpand, setGlobalExpand] = useState(false);
+  const [focusedNumber, setFocusedNumber] = useState<number | null>(null);
 
   const [fetchedQuestions, setFetchedQuestions] = useState<any[]>([]);
   const [fetchedAnswers, setFetchedAnswers] = useState<any>({});
+  const [fetchedMeta, setFetchedMeta] = useState<ReviewMeta | null>(null);
   const [isFetchingDb, setIsFetchingDb] = useState(false);
 
-  const memoryQuestions = (state as any)?.examSession?.questions ?? (state as any)?.activeQuestions ?? (state as any)?.questions ?? [];
-  const memoryAnswers = (state as any)?.examSession?.answers ?? (state as any)?.activeAnswers ?? (state as any)?.answers ?? {};
+  const examSession = (state as any)?.examSession;
+  const memoryQuestions = examSession?.questions ?? (state as any)?.activeQuestions ?? (state as any)?.questions ?? [];
+  const memoryAnswers = examSession?.answers ?? (state as any)?.activeAnswers ?? (state as any)?.answers ?? {};
 
   const urlReviewId = new URLSearchParams(location.search).get('id');
   const stateReviewId =
@@ -311,6 +381,33 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     (state as any)?.reviewId;
 
   const resolvedResultId = urlReviewId ?? stateReviewId ?? localStorage.getItem('leskd_saved_review_id');
+
+  // Bangun metadata dari sesi memori aktif (saat langsung klik Pembahasan dari ExamResults)
+  const memoryMeta: ReviewMeta | null = (() => {
+    if (!examSession || memoryQuestions.length === 0) return null;
+    const endMs = examSession.completedAt ? new Date(examSession.completedAt).getTime() : Date.now();
+    const startMs = examSession.startedAt ? new Date(examSession.startedAt).getTime() : endMs;
+    const durSec = Math.max(1, Math.floor((endMs - startMs) / 1000));
+    return {
+      user_name: examSession.userName ?? state.profile?.full_name,
+      package_name: examSession.packageName,
+      package_type: examSession.packageType ?? examSession.examType,
+      total_score: examSession.scores?.total,
+      score_tiu: examSession.scores?.tiu,
+      score_twk: examSession.scores?.twk,
+      score_tkp: examSession.scores?.tkp,
+      questions_total: memoryQuestions.length,
+      duration_seconds: durSec,
+      completed_at: examSession.completedAt ? new Date(examSession.completedAt).toISOString() : undefined,
+    };
+  })();
+
+  // Cari metadata cadangan dari daftar examHistory yang sudah ada di memori (0 egress)
+  const historyMatchMeta: ReviewMeta | null = (() => {
+    if (!resolvedResultId || !Array.isArray(examHistory)) return null;
+    const found = examHistory.find((item) => String(item.id) === String(resolvedResultId));
+    return found ? extractMetaFromRow(found) : null;
+  })();
 
   // 1. Kunci ID tinjauan ke URL (?id=...) & localStorage agar aman saat di-refresh dari menu Admin maupun Peserta
   useEffect(() => {
@@ -333,13 +430,16 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     if (memoryQuestions.length === 0) return;
     const cacheKey = resolvedResultId ? `leskd_review_cache_${resolvedResultId}` : 'leskd_review_fallback';
     try {
-      sessionStorage.setItem(cacheKey, JSON.stringify({ questions: memoryQuestions, answers: memoryAnswers }));
+      sessionStorage.setItem(
+        cacheKey,
+        JSON.stringify({ questions: memoryQuestions, answers: memoryAnswers, meta: memoryMeta })
+      );
     } catch {
       // Abaikan jika kapasitas penuh
     }
   }, [memoryQuestions, memoryAnswers, resolvedResultId]);
 
-  // 3. Muat data dari sessionStorage dulu, baru tarik dari Supabase 1x jika belum ada
+  // 3. Muat data + metadata evaluasi dari sessionStorage dulu, baru tarik dari Supabase 1x jika belum lengkap
   useEffect(() => {
     const hasPropQuestions = Boolean(propQuestions && propQuestions.length > 0);
     if (hasPropQuestions ? true : memoryQuestions.length > 0) {
@@ -348,6 +448,8 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
 
     async function loadLazySnapshot() {
       const cacheKey = resolvedResultId ? `leskd_review_cache_${resolvedResultId}` : 'leskd_review_fallback';
+      let loadedFromCache = false;
+      let cacheHasMeta = false;
 
       try {
         const cachedRaw = sessionStorage.getItem(cacheKey);
@@ -356,11 +458,20 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
           if (cached && Array.isArray(cached.questions) && cached.questions.length > 0) {
             setFetchedQuestions(cached.questions);
             setFetchedAnswers(cached.answers ?? {});
-            return;
+            loadedFromCache = true;
+            if (cached.meta) {
+              setFetchedMeta(cached.meta);
+              cacheHasMeta = true;
+            }
           }
         }
       } catch {
         sessionStorage.removeItem(cacheKey);
+      }
+
+      // Jika sudah lengkap dari cache (atau meta sudah ada di examHistory), tidak perlu tarik DB lagi
+      if (loadedFromCache && (cacheHasMeta || Boolean(historyMatchMeta))) {
+        return;
       }
 
       if (!resolvedResultId) {
@@ -368,9 +479,16 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
         return;
       }
 
-      setIsFetchingDb(true);
+      if (!loadedFromCache) {
+        setIsFetchingDb(true);
+      }
+
       try {
         const data = await fetchExamSnapshot(resolvedResultId);
+        const extractedMeta = extractMetaFromRow(data);
+        if (extractedMeta) {
+          setFetchedMeta(extractedMeta);
+        }
 
         if (data && data.review_snapshot) {
           let snapshot = data.review_snapshot;
@@ -400,7 +518,10 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
             setFetchedAnswers(safeAnswers);
 
             try {
-              sessionStorage.setItem(cacheKey, JSON.stringify({ questions: safeQuestions, answers: safeAnswers }));
+              sessionStorage.setItem(
+                cacheKey,
+                JSON.stringify({ questions: safeQuestions, answers: safeAnswers, meta: extractedMeta })
+              );
             } catch {
               // Abaikan
             }
@@ -414,7 +535,7 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     }
 
     loadLazySnapshot();
-  }, [resolvedResultId, propQuestions?.length, memoryQuestions.length]);
+  }, [resolvedResultId, propQuestions?.length, memoryQuestions.length, Boolean(historyMatchMeta)]);
 
   const rawQuestions = propQuestions && propQuestions.length > 0
     ? propQuestions
@@ -427,6 +548,8 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     : memoryQuestions.length > 0
       ? memoryAnswers
       : fetchedAnswers;
+
+  const resolvedMeta: ReviewMeta | null = memoryMeta ?? fetchedMeta ?? historyMatchMeta;
 
   const numberedQuestions = [...rawQuestions].map((q: any, idx: number) => ({
     ...q,
@@ -457,6 +580,124 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     const correctAns = q?.correct_answer ?? q?.kunci_jawaban ?? q?.kunci ?? '';
     return String(selected).toUpperCase() !== String(correctAns).toUpperCase();
   };
+
+  // Hitung metrik evaluasi taktis & kecepatan pengerjaan permanen
+  const stats = (() => {
+    let totalScore = 0;
+    let correctCount = 0;
+    let answeredCount = 0;
+    let twkCount = 0;
+    let tiuCount = 0;
+    let tkpCount = 0;
+    const mistakeBadges: MistakeBadge[] = [];
+    const unansweredNumbers: number[] = [];
+
+    numberedQuestions.forEach((q: any) => {
+      const cat = String(q?.category ?? q?.kategori ?? 'TIU').toUpperCase();
+      if (cat === 'TWK') twkCount++;
+      else if (cat === 'TKP') tkpCount++;
+      else tiuCount++;
+
+      const selected = resolveSelectedAnswer(getAnswerForQuestion(q.id));
+      if (!selected) {
+        unansweredNumbers.push(q.originalNumber);
+        return;
+      }
+
+      answeredCount++;
+      const selUpper = String(selected).toUpperCase();
+
+      if (cat === 'TKP') {
+        const pts = Number(q?.[`points_${selUpper.toLowerCase()}`] ?? q?.[`poin_${selUpper.toLowerCase()}`] ?? 0);
+        totalScore += pts;
+        if (pts <= 3) {
+          mistakeBadges.push({ num: q.originalNumber, detail: `${pts}p` });
+        }
+      } else {
+        const correctAns = String(q?.correct_answer ?? q?.kunci_jawaban ?? q?.kunci ?? '').toUpperCase();
+        if (selUpper === correctAns) {
+          correctCount++;
+          totalScore += 5;
+        } else {
+          mistakeBadges.push({ num: q.originalNumber, detail: selUpper });
+        }
+      }
+    });
+
+    const finalTotalScore = resolvedMeta?.total_score !== undefined ? resolvedMeta.total_score : totalScore;
+    const maxScore = numberedQuestions.length * 5;
+    const accuracyPct = maxScore > 0 ? Math.min(100, Math.round((finalTotalScore / maxScore) * 100)) : 0;
+    const isPureTkp = tkpCount > 0 && twkCount === 0 && tiuCount === 0;
+
+    return {
+      finalTotalScore,
+      maxScore,
+      accuracyPct,
+      correctCount,
+      answeredCount,
+      isPureTkp,
+      mistakeBadges,
+      unansweredNumbers,
+    };
+  })();
+
+  const durationSeconds =
+    typeof resolvedMeta?.duration_seconds === 'number' && resolvedMeta.duration_seconds > 0
+      ? resolvedMeta.duration_seconds
+      : null;
+
+  const avgSecondsPerQuestion =
+    durationSeconds !== null && numberedQuestions.length > 0
+      ? Math.round(durationSeconds / numberedQuestions.length)
+      : null;
+
+  const paceEvaluation =
+    avgSecondsPerQuestion === null
+      ? null
+      : avgSecondsPerQuestion <= 54
+        ? {
+            label: 'Ideal (Standar CAT BKN)',
+            badgeClass: 'bg-emerald-100 text-emerald-800',
+            textClass: 'text-emerald-700',
+            note: 'Ritme pengerjaan sudah memenuhi batas aman 54 detik/soal.'
+          }
+        : avgSecondsPerQuestion <= 70
+          ? {
+              label: 'Cukup (Perlu Akselerasi)',
+              badgeClass: 'bg-amber-100 text-amber-800',
+              textClass: 'text-amber-700',
+              note: 'Sedikit di atas rata-rata CAT BKN (54 detik/soal). Latih pemindaian kata kunci.'
+            }
+          : {
+              label: 'Terlalu Lama',
+              badgeClass: 'bg-rose-100 text-rose-800',
+              textClass: 'text-rose-700',
+              note: 'Berisiko kehabisan waktu pada simulasi 110 soal. Biasakan lewati soal buntu.'
+            };
+
+  const masteryEvaluation =
+    stats.accuracyPct >= 80
+      ? {
+          title: 'Menguasai Materi',
+          badgeClass: 'bg-emerald-100 text-emerald-800',
+          borderClass: 'border-emerald-200 bg-emerald-50/60',
+          advice: 'Pemahaman konsep sudah solid. Pertahankan ketelitian dan kecepatan eksekusi.'
+        }
+      : stats.accuracyPct >= 60
+        ? {
+            title: 'Cukup Baik',
+            badgeClass: 'bg-amber-100 text-amber-800',
+            borderClass: 'border-amber-200 bg-amber-50/60',
+            advice: 'Klik nomor yang meleset di bawah untuk langsung membedah pembahasan soalnya.'
+          }
+        : {
+            title: 'Perlu Penguatan Konsep',
+            badgeClass: 'bg-rose-100 text-rose-800',
+            borderClass: 'border-rose-200 bg-rose-50/60',
+            advice: 'Tinjau kembali konsep dasar bab ini melalui pembahasan lalu ulangi sesi latihan.'
+          };
+
+  const isDrillingPackage = String(resolvedMeta?.package_type ?? '').toUpperCase() === 'TO_SUBKATEGORI';
 
   const uniqueSubTopics = new Set(
     numberedQuestions.map((q: any) => String(q?.sub_category ?? q?.sub_kategori ?? 'Umum').trim())
@@ -489,6 +730,19 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     return true;
   });
 
+  const handleJumpToQuestion = (qNum: number) => {
+    setSearchQuery('');
+    setSelectedCategory('ALL');
+    setStatusFilter('ALL');
+    setFocusedNumber(qNum);
+    window.setTimeout(() => {
+      const el = document.getElementById(`review-q-${qNum}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 80);
+  };
+
   const handleGoBack = () => {
     try {
       localStorage.removeItem('leskd_saved_review_id');
@@ -515,30 +769,190 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto px-2 py-4">
-      <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
-        <div className="flex items-center gap-3">
+      <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-gray-100 shadow-sm gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={handleGoBack}
-            className="p-2 hover:bg-gray-100 rounded-xl border transition-colors"
+            className="p-2 hover:bg-gray-100 rounded-xl border transition-colors flex-shrink-0"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <div>
-            <h1 className="text-base font-bold text-gray-800">Pembahasan & Review Ujian</h1>
-            <p className="text-xs text-gray-500">
-              {isAdmin ? 'Mode Tinjauan Admin' : 'Lembar Evaluasi Pribadi'} • Menampilkan {filteredQuestions.length} dari {numberedQuestions.length} soal
+          <div className="min-w-0">
+            <h1 className="text-base font-bold text-gray-800 truncate">
+              {resolvedMeta?.package_name ? resolvedMeta.package_name : 'Pembahasan & Review Ujian'}
+            </h1>
+            <p className="text-xs text-gray-500 truncate">
+              {isAdmin
+                ? `Mode Tinjauan Admin${resolvedMeta?.user_name ? ` • ${resolvedMeta.user_name}` : ''}`
+                : 'Lembar Evaluasi Pribadi'}{' '}
+              • Menampilkan {filteredQuestions.length} dari {numberedQuestions.length} soal
             </p>
           </div>
         </div>
         {numberedQuestions.length > 0 && (
           <button
             onClick={() => setGlobalExpand(!globalExpand)}
-            className="text-xs font-semibold bg-gray-100 hover:bg-gray-200 px-3 py-1.5 rounded-xl text-gray-700 transition-colors"
+            className="text-xs font-semibold bg-gray-100 hover:bg-gray-200 px-3 py-1.5 rounded-xl text-gray-700 transition-colors flex-shrink-0"
           >
             {globalExpand ? 'Tutup Semua' : 'Buka Semua'}
           </button>
         )}
       </div>
+
+      {/* KARTU PERMANEN: EVALUASI TAKTIS & KECEPATAN PENGERJAAN */}
+      {!isFetchingDb && numberedQuestions.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-white rounded-3xl shadow-sm border border-gray-100 p-5 sm:p-6 space-y-5"
+        >
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h2 className="font-bold text-gray-800 flex items-center gap-2 text-sm sm:text-base">
+              <Zap className={`w-5 h-5 ${isDrillingPackage ? 'text-purple-600' : 'text-[#1e3a8a]'}`} />
+              {isDrillingPackage ? 'Evaluasi Taktis Drilling' : 'Ringkasan Skor & Kecepatan Pengerjaan'}
+            </h2>
+            {durationSeconds !== null && (
+              <span className="text-xs font-semibold text-gray-500 bg-gray-50 border border-gray-200/70 px-3 py-1 rounded-full flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#1e3a8a]" />
+                Durasi total: {formatDurationReadable(durationSeconds)}
+              </span>
+            )}
+          </div>
+
+          {/* 4 Metrik Inti (Responsive 2x2 di HP, 4 kolom di Desktop) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-2xl bg-blue-50/70 border border-blue-100 p-3.5 text-center">
+              <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-[#1e3a8a] uppercase tracking-wider mb-1">
+                <Trophy className="w-3.5 h-3.5" /> Skor
+              </div>
+              <p className="text-xl font-extrabold text-[#1e3a8a]">{stats.finalTotalScore}</p>
+              <p className="text-[11px] text-gray-500">dari {stats.maxScore} maks</p>
+            </div>
+
+            <div className="rounded-2xl bg-purple-50/70 border border-purple-100 p-3.5 text-center">
+              <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-purple-700 uppercase tracking-wider mb-1">
+                <Percent className="w-3.5 h-3.5" /> Akurasi
+              </div>
+              <p className="text-xl font-extrabold text-purple-700">{stats.accuracyPct}%</p>
+              <p className="text-[11px] text-gray-500">
+                {stats.isPureTkp
+                  ? `${stats.answeredCount}/${numberedQuestions.length} terjawab`
+                  : `${stats.correctCount}/${numberedQuestions.length} benar`}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-emerald-50/70 border border-emerald-100 p-3.5 text-center">
+              <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-emerald-700 uppercase tracking-wider mb-1">
+                <Clock className="w-3.5 h-3.5" /> Kecepatan
+              </div>
+              <p className={`text-xl font-extrabold ${paceEvaluation ? paceEvaluation.textClass : 'text-gray-700'}`}>
+                {avgSecondsPerQuestion !== null ? `${avgSecondsPerQuestion}d/soal` : '-'}
+              </p>
+              <p className="text-[11px] text-gray-500">Target BKN ≤ 54d</p>
+            </div>
+
+            <div className="rounded-2xl bg-rose-50/60 border border-rose-100 p-3.5 text-center">
+              <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-rose-700 uppercase tracking-wider mb-1">
+                <AlertTriangle className="w-3.5 h-3.5" /> Perlu Bedah
+              </div>
+              <p className="text-xl font-extrabold text-rose-700">
+                {stats.mistakeBadges.length + stats.unansweredNumbers.length}
+              </p>
+              <p className="text-[11px] text-gray-500">
+                {stats.mistakeBadges.length} keliru • {stats.unansweredNumbers.length} kosong
+              </p>
+            </div>
+          </div>
+
+          {/* 2 Kartu Analisis: Penguasaan Bab & Ritme CAT BKN */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className={`rounded-2xl border p-4 ${masteryEvaluation.borderClass}`}>
+              <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
+                  <Award className="w-4 h-4 text-purple-600" /> Penguasaan Materi
+                </span>
+                <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${masteryEvaluation.badgeClass}`}>
+                  {masteryEvaluation.title}
+                </span>
+              </div>
+              <p className="text-xs text-gray-600 leading-relaxed">{masteryEvaluation.advice}</p>
+            </div>
+
+            <div className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4">
+              <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-[#1e3a8a]" /> Ritme CAT BKN
+                </span>
+                {paceEvaluation ? (
+                  <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${paceEvaluation.badgeClass}`}>
+                    {paceEvaluation.label}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-gray-200 text-gray-600">
+                    Data Durasi Tidak Tercatat
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-gray-600 leading-relaxed">
+                {paceEvaluation && avgSecondsPerQuestion !== null ? (
+                  <>
+                    Rata-rata <span className={`font-bold ${paceEvaluation.textClass}`}>{avgSecondsPerQuestion} detik/soal</span>. {paceEvaluation.note}
+                  </>
+                ) : (
+                  'Durasi pengerjaan tidak tersedia untuk riwayat lama ini.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          {/* Lencana Pintas: Prioritas Nomor Perlu Dibahas (Klik untuk langsung lompat ke soal) */}
+          <div className="pt-3 border-t border-gray-100">
+            <div className="flex items-center justify-between mb-2.5 gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-500" />
+                {stats.isPureTkp ? 'Nomor Belum Optimal (Poin <= 3)' : 'Prioritas Nomor Perlu Dibahas (Klik untuk lompat)'}
+              </span>
+              <span className="text-xs font-semibold text-gray-400">
+                {stats.mistakeBadges.length + stats.unansweredNumbers.length} butir
+              </span>
+            </div>
+
+            {stats.mistakeBadges.length === 0 && stats.unansweredNumbers.length === 0 ? (
+              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-700 flex items-center gap-2">
+                <CheckCircle className="w-4 h-4 flex-shrink-0" />
+                Sempurna! Seluruh butir soal terjawab dengan hasil optimal.
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {stats.mistakeBadges.map((item) => (
+                  <button
+                    key={`m-${item.num}`}
+                    type="button"
+                    onClick={() => handleJumpToQuestion(item.num)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors cursor-pointer"
+                  >
+                    <span>No. {item.num}</span>
+                    <span className="text-[10px] font-semibold bg-rose-100 px-1.5 py-0.5 rounded">
+                      {stats.isPureTkp ? item.detail : `Jawab ${item.detail}`}
+                    </span>
+                  </button>
+                ))}
+                {stats.unansweredNumbers.map((num) => (
+                  <button
+                    key={`u-${num}`}
+                    type="button"
+                    onClick={() => handleJumpToQuestion(num)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-gray-100 hover:bg-gray-200 text-gray-600 border border-gray-200 transition-colors cursor-pointer"
+                  >
+                    <span>No. {num}</span>
+                    <span className="text-[10px] font-medium text-gray-400">(Kosong)</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </motion.div>
+      )}
 
       <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-3">
         <div className="relative">
@@ -613,7 +1027,8 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
               question={q}
               answer={getAnswerForQuestion(q.id)}
               displayNumber={q.originalNumber}
-              forceExpand={globalExpand}
+              forceExpand={globalExpand || focusedNumber === q.originalNumber}
+              anchorId={`review-q-${q.originalNumber}`}
             />
           ))
         ) : (
