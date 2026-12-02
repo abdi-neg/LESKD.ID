@@ -2,11 +2,14 @@ import { ExamSession, Question, QuestionAnswer, AnswerOption, ExamType } from '.
 
 interface PersistedExam {
   sessionId: string;
+  resultId?: string;
   packageId?: string;
   packageName?: string;
+  packageType?: string;
   examType: ExamSession['examType'];
   answers: ExamSession['answers'];
   timeRemaining: number;
+  initialTimeSeconds?: number;
   currentQuestionIndex: number;
   startedAt: string;
 }
@@ -39,7 +42,7 @@ export interface ReviewSnapshot {
     points_c?: number;
     points_d?: number;
     points_e?: number;
-    [key: string]: any; // Menampung kolom dinamis tambahan
+    [key: string]: any;
   }>;
   answers: Record<string, QuestionAnswer>;
   scores: { tiu: number; twk: number; tkp: number; total: number };
@@ -51,15 +54,24 @@ const REVIEW_KEY = (resultId: string) => `exam_review_${resultId}`;
 const REVIEW_INDEX_KEY = 'exam_review_index';
 
 export function saveExamProgress(session: ExamSession) {
+  const sessionAny = session as any;
+  const parsedStart = session.startedAt ? new Date(session.startedAt) : new Date();
+  const startedAtIso = Number.isNaN(parsedStart.getTime())
+    ? new Date().toISOString()
+    : parsedStart.toISOString();
+
   const data: PersistedExam = {
     sessionId: session.id,
+    resultId: sessionAny.resultId,
     packageId: session.packageId,
     packageName: session.packageName,
+    packageType: sessionAny.packageType,
     examType: session.examType,
     answers: session.answers,
     timeRemaining: session.timeRemaining,
+    initialTimeSeconds: sessionAny.initialTimeSeconds,
     currentQuestionIndex: session.currentQuestionIndex,
-    startedAt: session.startedAt.toISOString(),
+    startedAt: startedAtIso,
   };
   try {
     localStorage.setItem(KEY(session.id), JSON.stringify(data));
@@ -95,7 +107,8 @@ export function saveReviewSnapshot(resultId: string, snapshot: ReviewSnapshot) {
     const index: string[] = raw ? JSON.parse(raw) : [];
     const updated = [resultId, ...index.filter((id) => id !== resultId)].slice(0, 20);
     localStorage.setItem(REVIEW_INDEX_KEY, JSON.stringify(updated));
-    const evicted = index.slice(19);
+
+    const evicted = index.filter((id) => !updated.includes(id));
     evicted.forEach((id) => localStorage.removeItem(REVIEW_KEY(id)));
   } catch {
     // quota exceeded — ignore
@@ -112,31 +125,34 @@ export function loadReviewSnapshot(resultId: string): ReviewSnapshot | null {
   }
 }
 
-// ─── 🌟 FUNGSI BUILD SNAPSHOT YANG SUDAH DIPERBAIKI (ANTI-SARING DATA) ───
 export function buildReviewSnapshot(session: ExamSession): ReviewSnapshot {
+  const completedDate = session.completedAt ? new Date(session.completedAt) : new Date();
   return {
     examType: session.examType,
     packageName: session.packageName,
-    completedAt: (session.completedAt ?? new Date()).toISOString(),
-    questions: session.questions.map((q: Question) => ({
-      ...q, // Mengamankan seluruh data gambar bawaan database (image_url, explanation_image_url, dll)
-      explanation: q.explanation ?? '',
-      sub_category: q.sub_category || (q as any).sub_kategori || 'Umum',
-    })) as any,
+    completedAt: Number.isNaN(completedDate.getTime())
+      ? new Date().toISOString()
+      : completedDate.toISOString(),
+    questions: session.questions.map((q: Question) => {
+      const resolvedSub = q.sub_category || (q as any).sub_kategori || (q as any).SUB_KATEGORI || 'Umum';
+      return {
+        ...q,
+        explanation: q.explanation ?? '',
+        sub_category: resolvedSub,
+        sub_kategori: resolvedSub,
+      };
+    }) as any,
     answers: session.answers,
     scores: session.scores ?? { tiu: 0, twk: 0, tkp: 0, total: 0 },
   };
 }
 
-/**
- * Menghapus riwayat ujian dari database Supabase dan membersihkan snapshot dari localStorage
- */
 export async function deleteExamResult(resultId: string): Promise<{ success: boolean; error: any }> {
   try {
-    const { supabase } = await import('./supabase'); 
+    const { supabase } = await import('./supabase');
 
     const { error } = await supabase
-      .from('exam_results') 
+      .from('exam_results')
       .delete()
       .eq('id', resultId);
 
