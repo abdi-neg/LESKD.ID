@@ -40,16 +40,16 @@ const SAFE_PACKAGE_COLUMNS =
 
 export function ExamResults() {
   const { state, dispatch, startExam } = useApp();
-  const [savedResultId, setSavedResultId] = useState<any>(null);
+  const session = state.examSession;
+  const profile = state.profile;
+
+  const [savedResultId, setSavedResultId] = useState<any>(() => (session as any)?.resultId ?? null);
   const savedRef = useRef(false);
 
   const [isTokenModalOpen, setIsTokenModalOpen] = useState(false);
   const [inputToken, setInputToken] = useState('');
   const [tokenError, setTokenError] = useState('');
   const [isValidating, setIsValidating] = useState(false);
-
-  const session = state.examSession;
-  const profile = state.profile;
 
   useEffect(() => {
     if (!session?.scores) return;
@@ -62,86 +62,78 @@ export function ExamResults() {
     const rawPkgType = ((session as any).packageType ?? '').toUpperCase();
     const isSubKategori = rawPkgType === 'TO_SUBKATEGORI';
 
+    const snapshot = buildReviewSnapshot(session);
+
+    // submitExamSession di AppContext sudah menyimpan skor final & review_snapshot ke Supabase.
+    // Hindari double-write: cukup simpan cache lokal dan aktifkan tombol pembahasan secara instan.
+    if (dbResultId) {
+      saveReviewSnapshot(dbResultId, snapshot);
+      setSavedResultId(dbResultId);
+      return;
+    }
+
+    // Fallback pengaman hanya jika sesi tiba di halaman hasil tanpa dbResultId
     (async () => {
-      const snapshot = buildReviewSnapshot(session);
+      const config = EXAM_CONFIGS[examType] ?? EXAM_CONFIGS.FULL;
+      const twkCount = questions.filter((q) => q.category === 'TWK').length;
+      const tiuCount = questions.filter((q) => q.category === 'TIU').length;
+      const tkpCount = questions.filter((q) => q.category === 'TKP').length;
 
-      if (dbResultId) {
-        const { error } = await supabase
-          .from('exam_results')
-          .update({
-            review_snapshot: snapshot
-          })
-          .eq('id', dbResultId);
+      let passed = scores.total >= config.passingScore;
+      if (isSubKategori) {
+        const minTwk = twkCount >= 20 ? 65 : Math.ceil(twkCount * 5 * 0.65);
+        const minTiu = tiuCount >= 25 ? 80 : Math.ceil(tiuCount * 5 * 0.65);
+        const minTkp = tkpCount >= 45 ? 166 : Math.ceil(tkpCount * 5 * (166 / 225));
+        const passTwk = twkCount === 0 ? true : scores.twk >= minTwk;
+        const passTiu = tiuCount === 0 ? true : scores.tiu >= minTiu;
+        const passTkp = tkpCount === 0 ? true : scores.tkp >= minTkp;
+        passed = passTwk && passTiu && passTkp;
+      } else if (examType === 'FULL') {
+        passed = scores.twk >= 65 && scores.tiu >= 80 && scores.tkp >= 166;
+      }
 
-        if (error) {
-          console.error('Failed to update review snapshot:', error);
-          return;
+      const durationSeconds = completedAt
+        ? Math.floor((new Date(completedAt).getTime() - new Date(startedAt).getTime()) / 1000)
+        : 0;
+
+      let correctCount = 0;
+      questions.forEach((q) => {
+        const ans = answers[q.id];
+        if (ans?.selectedAnswer && q.category !== 'TKP' && ans.selectedAnswer === q.correct_answer) {
+          correctCount++;
         }
+      });
 
-        saveReviewSnapshot(dbResultId, snapshot);
-        setSavedResultId(dbResultId);
-      } else {
-        const config = EXAM_CONFIGS[examType] ?? EXAM_CONFIGS.FULL;
-        const twkCount = questions.filter((q) => q.category === 'TWK').length;
-        const tiuCount = questions.filter((q) => q.category === 'TIU').length;
-        const tkpCount = questions.filter((q) => q.category === 'TKP').length;
+      const pkgTypeMap: Record<string, string> = {
+        TIU: 'MINI_TIU',
+        TWK: 'MINI_TWK',
+        TKP: 'MINI_TKP',
+        FULL: 'FULL',
+      };
 
-        let passed = scores.total >= config.passingScore;
-        if (isSubKategori) {
-          const minTwk = twkCount >= 20 ? 65 : Math.ceil(twkCount * 5 * 0.65);
-          const minTiu = tiuCount >= 25 ? 80 : Math.ceil(tiuCount * 5 * 0.65);
-          const minTkp = tkpCount >= 45 ? 166 : Math.ceil(tkpCount * 5 * (166 / 225));
-          const passTwk = twkCount === 0 ? true : scores.twk >= minTwk;
-          const passTiu = tiuCount === 0 ? true : scores.tiu >= minTiu;
-          const passTkp = tkpCount === 0 ? true : scores.tkp >= minTkp;
-          passed = passTwk && passTiu && passTkp;
-        } else if (examType === 'FULL') {
-          passed = scores.twk >= 65 && scores.tiu >= 80 && scores.tkp >= 166;
-        }
+      const resolvedPackageType = rawPkgType ? rawPkgType : (pkgTypeMap[examType] ?? 'FULL');
 
-        const durationSeconds = completedAt
-          ? Math.floor((new Date(completedAt).getTime() - new Date(startedAt).getTime()) / 1000)
-          : 0;
+      const { data } = await supabase.from('exam_results').insert({
+        participant_id: profile.id,
+        package_id: packageId ?? null,
+        package_name: packageName ?? examType,
+        package_type: resolvedPackageType,
+        score_tiu: scores.tiu,
+        score_twk: scores.twk,
+        score_tkp: scores.tkp,
+        total_score: scores.total,
+        questions_correct: correctCount,
+        questions_total: questions.length,
+        passed,
+        duration_seconds: durationSeconds,
+        completed_at: (completedAt ?? new Date()).toISOString(),
+        review_snapshot: snapshot,
+        status: 'completed'
+      }).select('id').maybeSingle();
 
-        let correctCount = 0;
-        questions.forEach((q) => {
-          const ans = answers[q.id];
-          if (ans?.selectedAnswer && q.category !== 'TKP' && ans.selectedAnswer === q.correct_answer) {
-            correctCount++;
-          }
-        });
-
-        const pkgTypeMap: Record<string, string> = {
-          TIU: 'MINI_TIU',
-          TWK: 'MINI_TWK',
-          TKP: 'MINI_TKP',
-          FULL: 'FULL',
-        };
-
-        const resolvedPackageType = rawPkgType ? rawPkgType : (pkgTypeMap[examType] ?? 'FULL');
-
-        const { data } = await supabase.from('exam_results').insert({
-          participant_id: profile.id,
-          package_id: packageId ?? null,
-          package_name: packageName ?? examType,
-          package_type: resolvedPackageType,
-          score_tiu: scores.tiu,
-          score_twk: scores.twk,
-          score_tkp: scores.tkp,
-          total_score: scores.total,
-          questions_correct: correctCount,
-          questions_total: questions.length,
-          passed,
-          duration_seconds: durationSeconds,
-          completed_at: (completedAt ?? new Date()).toISOString(),
-          review_snapshot: snapshot,
-          status: 'completed'
-        }).select('id').maybeSingle();
-
-        if (data?.id) {
-          saveReviewSnapshot(data.id, snapshot);
-          setSavedResultId(data.id);
-        }
+      if (data?.id) {
+        saveReviewSnapshot(data.id, snapshot);
+        setSavedResultId(data.id);
       }
     })();
   }, [session, profile]);
@@ -648,7 +640,7 @@ export function ExamResults() {
           </motion.div>
         )}
 
-        {/* Grafik Diagnosis Evaluasi Materi (FIX: tanpa tanda kutip pada props) */}
+        {/* Grafik Diagnosis Evaluasi Materi */}
         {showDiagnosticChart && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
