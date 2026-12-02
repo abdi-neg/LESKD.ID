@@ -35,7 +35,14 @@ const initialState: AppState = {
 };
 
 const ACTIVE_INITIAL_SECONDS_KEY = 'active_exam_initial_seconds';
+const LIVE_SYNC_INTERVAL_MS = 25000;
 let isStartingExam = false;
+
+function getAnswersSignature(session: ExamSession): string {
+  return session.questions
+    .map((q) => session.answers[q.id]?.selectedAnswer ?? '_')
+    .join('');
+}
 
 export function packageTypeToExamType(pt: string): ExamType {
   const norm = (pt || '').toUpperCase();
@@ -432,9 +439,81 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [isSyncLocked, setIsSyncLocked] = useState(false);
   const [examHistory, setExamHistory] = useState<any[]>([]);
   const isSubmittingRef = useRef(false);
+  const isSyncLockedRef = useRef(false);
+
+  // Ref untuk batch/debounce Live Sync 25 detik agar hemat Log Ingestion Supabase
+  const liveSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestSessionRef = useRef<ExamSession | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const lastSyncedSignatureRef = useRef<string>('');
+
+  const cancelPendingLiveSync = useCallback(() => {
+    if (liveSyncTimerRef.current) {
+      clearTimeout(liveSyncTimerRef.current);
+      liveSyncTimerRef.current = null;
+    }
+  }, []);
+
+  const flushLiveSync = useCallback(() => {
+    const latest = latestSessionRef.current;
+    if (!latest || latest.status !== 'in_progress' || isSubmittingRef.current || isSyncLockedRef.current) {
+      return;
+    }
+
+    const currentSignature = getAnswersSignature(latest);
+    if (currentSignature === lastSyncedSignatureRef.current) {
+      return;
+    }
+
+    const dbResultId = (latest as any).resultId || localStorage.getItem('active_db_result_id');
+    if (!dbResultId) return;
+
+    const liveScores = calculateScores(latest);
+    const isPassed = checkPassedStatus(latest.examType, liveScores, latest);
+
+    const initialSec = resolveInitialSeconds(
+      latest.examType,
+      latest.questions.length,
+      (latest as any).packageType,
+      null,
+      (latest as any).initialTimeSeconds
+    );
+    const startedTimeMs = latest.startedAt ? new Date(latest.startedAt).getTime() : Date.now();
+    const elapsedFromStart = Math.max(0, Math.floor((Date.now() - startedTimeMs) / 1000));
+    const durationUsed = Math.min(initialSec, elapsedFromStart);
+
+    lastSyncedSignatureRef.current = currentSignature;
+
+    supabase
+      .from('exam_results')
+      .update({
+        score_tiu: liveScores.tiu,
+        score_twk: liveScores.twk,
+        score_tkp: liveScores.tkp,
+        total_score: liveScores.total,
+        questions_correct: liveScores.correctCount,
+        passed: isPassed,
+        duration_seconds: durationUsed,
+      })
+      .eq('id', dbResultId)
+      .eq('status', 'in_progress')
+      .then(({ error }) => {
+        if (error) {
+          console.error('Realtime Sync Error:', error);
+          lastSyncedSignatureRef.current = '';
+        }
+      });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingLiveSync();
+    };
+  }, [cancelPendingLiveSync]);
 
   async function signOut() {
     try {
+      cancelPendingLiveSync();
       await supabase.auth.signOut();
       dispatch({ type: 'LOGOUT' });
     } catch (err) {
@@ -506,49 +585,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [state.currentView, state.reviewResultId]);
 
-  // Sinkronisasi skor live setiap kali peserta menjawab (terkunci khusus status in_progress)
+  // Sinkronisasi skor live berjeda 25 detik (localStorage tetap instan di setiap klik)
   useEffect(() => {
     const session = state.examSession;
-    if (!session || session.status === 'completed' || isSyncLocked) return;
-
-    if (session.status === 'in_progress') {
-      saveExamProgress(session);
-
-      const dbResultId = (session as any).resultId || localStorage.getItem('active_db_result_id');
-      if (dbResultId) {
-        const liveScores = calculateScores(session);
-        const isPassed = checkPassedStatus(session.examType, liveScores, session);
-
-        const initialSec = resolveInitialSeconds(
-          session.examType,
-          session.questions.length,
-          (session as any).packageType,
-          null,
-          (session as any).initialTimeSeconds
-        );
-        const startedTimeMs = session.startedAt ? new Date(session.startedAt).getTime() : Date.now();
-        const elapsedFromStart = Math.max(0, Math.floor((Date.now() - startedTimeMs) / 1000));
-        const durationUsed = Math.min(initialSec, elapsedFromStart);
-
-        supabase
-          .from('exam_results')
-          .update({
-            score_tiu: liveScores.tiu,
-            score_twk: liveScores.twk,
-            score_tkp: liveScores.tkp,
-            total_score: liveScores.total,
-            questions_correct: liveScores.correctCount,
-            passed: isPassed,
-            duration_seconds: durationUsed,
-          })
-          .eq('id', dbResultId)
-          .eq('status', 'in_progress')
-          .then(({ error }) => {
-            if (error) console.error('Realtime Sync Error:', error);
-          });
+    if (!session || session.status !== 'in_progress' || isSyncLocked) {
+      cancelPendingLiveSync();
+      if (!session || session.status !== 'in_progress') {
+        activeSessionIdRef.current = null;
+        latestSessionRef.current = null;
+        lastSyncedSignatureRef.current = '';
       }
+      return;
     }
-  }, [state.examSession?.answers, state.examSession?.status, isSyncLocked]);
+
+    // Simpan lokal instan (0 ms) agar jawaban 100% aman saat sinyal putus
+    saveExamProgress(session);
+    latestSessionRef.current = session;
+
+    const currentSignature = getAnswersSignature(session);
+
+    // Saat sesi baru dimulai/dipulihkan, catat baseline tanpa menembak UPDATE kosong
+    if (activeSessionIdRef.current !== session.id) {
+      cancelPendingLiveSync();
+      activeSessionIdRef.current = session.id;
+      lastSyncedSignatureRef.current = currentSignature;
+      return;
+    }
+
+    // Lewati jika hanya mengubah tanda Ragu-Ragu (jawaban tidak berubah)
+    if (currentSignature === lastSyncedSignatureRef.current) {
+      return;
+    }
+
+    // Jadwalkan 1 kali kirim per jendela 25 detik (tidak reset saat siswa klik cepat)
+    if (!liveSyncTimerRef.current) {
+      liveSyncTimerRef.current = setTimeout(() => {
+        liveSyncTimerRef.current = null;
+        flushLiveSync();
+      }, LIVE_SYNC_INTERVAL_MS);
+    }
+  }, [state.examSession?.id, state.examSession?.answers, state.examSession?.status, isSyncLocked, cancelPendingLiveSync, flushLiveSync]);
 
   useEffect(() => {
     const session = state.examSession;
@@ -616,7 +692,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       isStartingExam = true;
       isSubmittingRef.current = false;
+      isSyncLockedRef.current = false;
       setIsSyncLocked(false);
+      cancelPendingLiveSync();
 
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
@@ -694,7 +772,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     try {
+      cancelPendingLiveSync();
       isSubmittingRef.current = true;
+      isSyncLockedRef.current = true;
       setIsSyncLocked(true);
 
       const scores = calculateScores(session);
@@ -778,13 +858,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       if (error) throw error;
 
+      let finalSavedResultId = dbResultId;
+
       // Pengaman anti silent-failure: jika baris in_progress terlanjur dibersihkan Admin,
       // simpan hasil akhir sebagai baris baru agar jawaban peserta tetap terekam aman.
       if (!updatedRow) {
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) throw new Error('Sesi autentikasi tidak ditemukan saat menyimpan hasil.');
 
-        const { error: fallbackInsertErr } = await supabase
+        const { data: fallbackRow, error: fallbackInsertErr } = await supabase
           .from('exam_results')
           .insert({
             participant_id: user.id,
@@ -795,25 +877,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
             questions_total: session.questions.length,
             started_at: session.startedAt ? new Date(session.startedAt).toISOString() : new Date().toISOString(),
             ...completedPayload,
-          });
+          })
+          .select('id')
+          .single();
 
         if (fallbackInsertErr) throw fallbackInsertErr;
+        if (fallbackRow?.id) {
+          finalSavedResultId = fallbackRow.id;
+        }
       }
 
       clearLocalExamArtifacts(session.id);
 
       const completedSession: ExamSession = {
         ...session,
+        resultId: finalSavedResultId,
         status: 'completed',
         completedAt: new Date(),
         scores,
-      };
+      } as ExamSession;
 
       dispatch({ type: 'FINALIZE_EXAM_STORE', payload: completedSession });
       fetchUserExamHistory();
     } catch (err) {
       console.error('Terjadi kegagalan submit:', err);
       isSubmittingRef.current = false;
+      isSyncLockedRef.current = false;
       setIsSyncLocked(false);
       alert("Gagal mengirimkan jawaban. Pastikan koneksi internet stabil lalu klik 'Selesai' lagi.");
     }
