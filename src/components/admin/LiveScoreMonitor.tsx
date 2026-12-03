@@ -54,6 +54,10 @@ const FILTER_OPTIONS: { value: string; label: string }[] = [
   { value: 'TO_SUBKATEGORI', label: 'Drilling Sub-Kategori' },
 ];
 
+// Selaras dengan debounce Live Sync peserta (25 detik) untuk hemat 80% Log Ingestion & Egress
+const POLL_INTERVAL_SECONDS = 25;
+const MIN_VISIBILITY_RESYNC_MS = 10000;
+
 // Batas toleransi sesi menggantung (zombie session) sebelum dianggap terputus
 const FULL_EXPIRE_SECONDS = 180 * 60;    // 3 jam untuk Full CAT (durasi 100m + margin aman)
 const DEFAULT_EXPIRE_SECONDS = 120 * 60; // 2 jam untuk Mini TO & Drilling Sub-Kategori
@@ -100,18 +104,28 @@ function isExpiredSession(r: ResultWithName, nowMs: number): boolean {
   return getElapsedSeconds(r, nowMs) > limitSec;
 }
 
+function getLocalDayBoundsIso(dateStr: string): { startIso: string; endIso: string } | null {
+  if (!dateStr) return null;
+  const start = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(start.getTime())) return null;
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  return { startIso: start.toISOString(), endIso: end.toISOString() };
+}
+
 export default function LiveScoreMonitor() {
+  const todayStr = new Date().toLocaleDateString('en-CA');
+
   const [results, setResults] = useState<ResultWithName[]>([]);
   const [loading, setLoading] = useState(true);
   const [cleaningId, setCleaningId] = useState<string | null>(null);
   const [cleaningExpired, setCleaningExpired] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(new Date());
   const [isRealtime, setIsRealtime] = useState(true);
-  const [countdown, setCountdown] = useState<number>(5);
+  const [countdown, setCountdown] = useState<number>(POLL_INTERVAL_SECONDS);
   const [searchQuery, setSearchQuery] = useState('');
   const [showExpired, setShowExpired] = useState(false);
 
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toLocaleDateString('en-CA'));
+  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
   const [filter, setFilter] = useState<string>('ALL');
@@ -121,53 +135,80 @@ export default function LiveScoreMonitor() {
 
   const syncRef = useRef<() => Promise<void>>(async () => {});
   const profileCacheRef = useRef<Record<string, string>>({});
+  const isFetchingRef = useRef(false);
+  const lastFetchedAtRef = useRef<number>(0);
+
+  const isHistoricalDate = Boolean(selectedDate && selectedDate !== todayStr);
+  const isAutoPollingActive = isRealtime && !isHistoricalDate;
 
   const syncLiveMonitorData = useCallback(async () => {
-    const { data: examData, error: examError } = await supabase
-      .from('exam_results')
-      .select(
-        'id, participant_id, user_name, package_type, package_name, score_tiu, score_twk, score_tkp, total_score, passed, status, started_at, completed_at, duration_seconds'
-      )
-      .order('started_at', { ascending: false })
-      .limit(200);
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
 
-    if (examError || !examData) {
-      console.error('Supabase Fetch Error:', examError);
-      setLoading(false);
-      return;
-    }
+    try {
+      let query = supabase
+        .from('exam_results')
+        .select(
+          'id, participant_id, user_name, package_type, package_name, score_tiu, score_twk, score_tkp, total_score, passed, status, started_at, completed_at, duration_seconds'
+        )
+        .order('started_at', { ascending: false });
 
-    // Hanya ambil profil untuk participant_id yang belum punya user_name & belum tersimpan di cache
-    const missingIds = Array.from(
-      new Set(
-        examData
-          .filter((r) => !r.user_name && r.participant_id && !profileCacheRef.current[r.participant_id])
-          .map((r) => r.participant_id)
-      )
-    );
-
-    if (missingIds.length > 0) {
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('id, full_name')
-        .in('id', missingIds);
-
-      if (profileData) {
-        profileData.forEach((p) => {
-          profileCacheRef.current[p.id] = p.full_name;
-        });
+      // Filter tanggal langsung di server agar tidak menarik 200 baris lama setiap kali polling
+      const bounds = getLocalDayBoundsIso(selectedDate);
+      if (bounds) {
+        if (selectedDate === todayStr) {
+          query = query.or(`started_at.gte.${bounds.startIso},status.eq.in_progress`).limit(200);
+        } else {
+          query = query.gte('started_at', bounds.startIso).lt('started_at', bounds.endIso).limit(200);
+        }
+      } else {
+        query = query.limit(200);
       }
+
+      const { data: examData, error: examError } = await query;
+
+      if (examError || !examData) {
+        console.error('Supabase Fetch Error:', examError);
+        return;
+      }
+
+      // Hanya ambil profil untuk participant_id yang belum punya user_name & belum tersimpan di cache
+      const missingIds = Array.from(
+        new Set(
+          examData
+            .filter((r) => !r.user_name && r.participant_id && !profileCacheRef.current[r.participant_id])
+            .map((r) => r.participant_id)
+        )
+      );
+
+      if (missingIds.length > 0) {
+        const { data: profileData } = await supabase
+          .from('profiles')
+          .select('id, full_name')
+          .in('id', missingIds);
+
+        if (profileData) {
+          profileData.forEach((p) => {
+            profileCacheRef.current[p.id] = p.full_name;
+          });
+        }
+      }
+
+      const mapped = examData.map((r) => ({
+        ...r,
+        participant_name: r.user_name || profileCacheRef.current[r.participant_id] || 'Peserta SKD',
+      }));
+
+      setResults(mapped as ResultWithName[]);
+      setLastUpdated(new Date());
+      lastFetchedAtRef.current = Date.now();
+    } catch (err) {
+      console.error('Gagal menyinkronkan Live Monitor:', err);
+    } finally {
+      isFetchingRef.current = false;
+      setLoading(false);
     }
-
-    const mapped = examData.map((r) => ({
-      ...r,
-      participant_name: r.user_name || profileCacheRef.current[r.participant_id] || 'Peserta SKD',
-    }));
-
-    setResults(mapped as ResultWithName[]);
-    setLastUpdated(new Date());
-    setLoading(false);
-  }, []);
+  }, [selectedDate, todayStr]);
 
   useEffect(() => {
     syncRef.current = syncLiveMonitorData;
@@ -175,35 +216,32 @@ export default function LiveScoreMonitor() {
 
   useEffect(() => {
     setLoading(true);
+    setCountdown(POLL_INTERVAL_SECONDS);
     syncLiveMonitorData();
   }, [syncLiveMonitorData]);
 
-  // Polling otomatis jeda saat tab browser tidak aktif (menghemat kuota egress Supabase)
+  // Polling otomatis 25 detik (otomatis jeda saat tab tidak aktif atau saat membuka arsip tanggal lampau)
   useEffect(() => {
-    if (!isRealtime) return;
+    if (!isAutoPollingActive) return;
 
     const pollingTimer = setInterval(() => {
       if (document.hidden) return;
       syncRef.current();
-      setCountdown(5);
-    }, 5000);
+      setCountdown(POLL_INTERVAL_SECONDS);
+    }, POLL_INTERVAL_SECONDS * 1000);
 
     const visualTimer = setInterval(() => {
       if (document.hidden) return;
-      setCountdown((prev) => (prev > 1 ? prev - 1 : 5));
-    }, 1000);
-
-    const tickTimer = setInterval(() => {
-      if (!document.hidden) {
-        setNowTick(Date.now());
-      }
+      setCountdown((prev) => (prev > 1 ? prev - 1 : POLL_INTERVAL_SECONDS));
     }, 1000);
 
     const handleVisibilityChange = () => {
       if (!document.hidden) {
         setNowTick(Date.now());
-        syncRef.current();
-        setCountdown(5);
+        if (Date.now() - lastFetchedAtRef.current >= MIN_VISIBILITY_RESYNC_MS) {
+          syncRef.current();
+          setCountdown(POLL_INTERVAL_SECONDS);
+        }
       }
     };
 
@@ -212,12 +250,25 @@ export default function LiveScoreMonitor() {
     return () => {
       clearInterval(pollingTimer);
       clearInterval(visualTimer);
-      clearInterval(tickTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isRealtime]);
+  }, [isAutoPollingActive]);
 
-  const todayStr = new Date().toLocaleDateString('en-CA');
+  // Jalankan stopwatch per detik HANYA jika memang ada peserta yang sedang aktif mengerjakan
+  const hasOngoingSessions = useMemo(
+    () => results.some((r) => isOngoingStatus(r.status)),
+    [results]
+  );
+
+  useEffect(() => {
+    if (!hasOngoingSessions) return;
+    const tickTimer = setInterval(() => {
+      if (!document.hidden) {
+        setNowTick(Date.now());
+      }
+    }, 1000);
+    return () => clearInterval(tickTimer);
+  }, [hasOngoingSessions]);
 
   // Daftar sesi kedaluwarsa sesuai filter jenis paket (agar Admin bisa lihat & bersihkan 1 klik)
   const expiredSessions = useMemo(() => {
@@ -238,7 +289,6 @@ export default function LiveScoreMonitor() {
       const expired = isExpiredSession(r, nowTick);
       const isActiveOngoing = isOngoing && !expired;
 
-      // Sembunyikan sesi kedaluwarsa kecuali Admin mengaktifkan tombol "Tampilkan"
       if (expired && !showExpired) {
         return false;
       }
@@ -259,7 +309,6 @@ export default function LiveScoreMonitor() {
         }
       }
 
-      // Hanya sesi aktif yang benar-benar berlangsung (belum expired) yang ikut terbawa ke tampilan hari ini
       const matchesDate = selectedDate
         ? examDate === selectedDate ||
           (isActiveOngoing && selectedDate === todayStr) ||
@@ -386,24 +435,25 @@ export default function LiveScoreMonitor() {
       ? Math.round(submittedRecords.reduce((s, r) => s + r.total_score, 0) / submittedCount)
       : 0;
 
-  const baseListForCounters = results.filter((r) => {
-    const normPkgType = String(r.package_type ?? '').toUpperCase().trim();
-    return filter === 'ALL' ? true : normPkgType === filter;
-  });
+  const totalSesiHariIni = useMemo(() => {
+    return results.filter((r) => {
+      const normPkgType = String(r.package_type ?? '').toUpperCase().trim();
+      const matchesPackage = filter === 'ALL' ? true : normPkgType === filter;
+      if (!matchesPackage) return false;
 
-  const totalSesiHariIni = baseListForCounters.filter((r) => {
-    const rawDate = r.started_at ? r.started_at : (r as any).created_at;
-    const examDate = rawDate ? new Date(rawDate).toLocaleDateString('en-CA') : '';
-    const isOngoing = isOngoingStatus(r.status);
-    const expired = isExpiredSession(r, nowTick);
-    if (expired && !showExpired) return false;
-    const isActiveOngoing = isOngoing && !expired;
-    return selectedDate
-      ? examDate === selectedDate ||
-        (isActiveOngoing && selectedDate === todayStr) ||
-        (expired && showExpired && selectedDate === todayStr)
-      : true;
-  });
+      const rawDate = r.started_at ? r.started_at : (r as any).created_at;
+      const examDate = rawDate ? new Date(rawDate).toLocaleDateString('en-CA') : '';
+      const isOngoing = isOngoingStatus(r.status);
+      const expired = isExpiredSession(r, nowTick);
+      if (expired && !showExpired) return false;
+      const isActiveOngoing = isOngoing && !expired;
+      return selectedDate
+        ? examDate === selectedDate ||
+          (isActiveOngoing && selectedDate === todayStr) ||
+          (expired && showExpired && selectedDate === todayStr)
+        : true;
+    });
+  }, [results, filter, nowTick, showExpired, selectedDate, todayStr]);
 
   const ongoingHariIniCount = totalSesiHariIni.filter(
     (r) => isOngoingStatus(r.status) && !isExpiredSession(r, nowTick)
@@ -482,16 +532,28 @@ export default function LiveScoreMonitor() {
           </button>
 
           <button
-            onClick={() => setIsRealtime(!isRealtime)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold tracking-wide uppercase transition-colors flex-grow lg:flex-grow-0 justify-center
-              ${isRealtime ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}
+            onClick={() => {
+              setIsRealtime((prev) => !prev);
+              setCountdown(POLL_INTERVAL_SECONDS);
+            }}
+            disabled={isHistoricalDate}
+            title={isHistoricalDate ? 'Auto-refresh nonaktif untuk tanggal arsip' : 'Aktifkan/Jeda sinkronisasi otomatis tiap 25 detik'}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold tracking-wide uppercase transition-colors flex-grow lg:flex-grow-0 justify-center disabled:opacity-60
+              ${isAutoPollingActive ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}
           >
-            <span className={`w-2 h-2 rounded-full flex-shrink-0 ${isRealtime ? 'bg-slate-950 animate-pulse' : 'bg-slate-500'}`} />
-            <span className="whitespace-nowrap">{isRealtime ? `AUTO (${countdown}s)` : 'PAUSED'}</span>
+            <span className={`w-2 h-2 rounded-full flex-shrink-0 ${isAutoPollingActive ? 'bg-slate-950 animate-pulse' : 'bg-slate-500'}`} />
+            <span className="whitespace-nowrap">
+              {isHistoricalDate ? 'ARSIP' : isRealtime ? `AUTO (${countdown}s)` : 'PAUSED'}
+            </span>
           </button>
 
           <button
-            onClick={() => { setLoading(true); syncLiveMonitorData(); }}
+            onClick={() => {
+              setLoading(true);
+              setCountdown(POLL_INTERVAL_SECONDS);
+              syncLiveMonitorData();
+            }}
+            title="Muat ulang data sekarang"
             className="flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-semibold bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800 transition-colors"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
