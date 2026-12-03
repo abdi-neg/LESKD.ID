@@ -1,22 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { motion } from 'framer-motion';
 import { Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
   LogOut, LayoutDashboard, BookOpen, Activity, History,
-  Package, Users, Shield, UserCheck, BarChart3, Video
+  Package, Users, Shield, UserCheck, BarChart3, Video, RefreshCw
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { supabase } from '../../lib/supabase';
-import QuestionManager from './QuestionManager';
-import LiveScoreMonitor from './LiveScoreMonitor';
-import ExamHistoryMonitor from './ExamHistoryMonitor';
-import PackageManager from './PackageManager';
-import ManageAdmins from './ManageAdmins';
-import ManageParticipants from './ManageParticipants';
-import ExamReview from '../exam/ExamReview';
-import ParticipantDiagnostic from './ParticipantDiagnostic';
-import ClassReviewMode from './ClassReviewMode';
-import ClassroomManager from './ClassroomManager';
+
+// Lazy-load 10 sub-modul tab agar muatan awal Dashboard Ringkasan jauh lebih ringan
+const QuestionManager = lazy(() => import('./QuestionManager'));
+const LiveScoreMonitor = lazy(() => import('./LiveScoreMonitor'));
+const ExamHistoryMonitor = lazy(() => import('./ExamHistoryMonitor'));
+const PackageManager = lazy(() => import('./PackageManager'));
+const ManageAdmins = lazy(() => import('./ManageAdmins'));
+const ManageParticipants = lazy(() => import('./ManageParticipants'));
+const ExamReview = lazy(() => import('../exam/ExamReview'));
+const ParticipantDiagnostic = lazy(() => import('./ParticipantDiagnostic'));
+const ClassReviewMode = lazy(() => import('./ClassReviewMode'));
+const ClassroomManager = lazy(() => import('./ClassroomManager'));
 
 type TabPath = string;
 
@@ -28,6 +30,23 @@ interface DashboardStats {
   pendingParticipants: number;
 }
 
+const INITIAL_STATS: DashboardStats = {
+  totalQuestions: 0,
+  totalParticipants: 0,
+  totalResults: 0,
+  pendingAdmins: 0,
+  pendingParticipants: 0,
+};
+
+function TabLoadingFallback() {
+  return (
+    <div className="bg-white rounded-2xl border border-gray-100 p-10 flex items-center justify-center gap-3 text-gray-500">
+      <div className="w-5 h-5 border-2 border-[#1e3a8a] border-t-transparent rounded-full animate-spin" />
+      <span className="text-sm font-medium">Memuat modul...</span>
+    </div>
+  );
+}
+
 export default function AdminDashboard() {
   const { state, dispatch, signOut } = useApp();
   const navigate = useNavigate();
@@ -35,6 +54,75 @@ export default function AdminDashboard() {
 
   const profile = state.profile;
   const isSuperAdmin = profile?.role === 'super_admin';
+
+  // Simpan stats di induk AdminDashboard agar tidak reset jadi "..." setiap pindah tab
+  const [stats, setStats] = useState<DashboardStats>(INITIAL_STATS);
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [statsRefreshing, setStatsRefreshing] = useState(false);
+  const hasLoadedStatsRef = useRef(false);
+
+  const loadStats = useCallback(async (isManualRefresh = false) => {
+    if (!profile?.id) return;
+
+    if (isManualRefresh) {
+      setStatsRefreshing(true);
+    } else if (!hasLoadedStatsRef.current) {
+      setStatsLoading(true);
+    }
+
+    try {
+      // Jalur utama: 1 panggilan RPC super cepat (tanpa scan RLS per baris)
+      const { data: rpcData, error: rpcError } = await supabase.rpc('get_admin_dashboard_stats');
+
+      if (!rpcError && rpcData) {
+        const parsed = rpcData as Partial<DashboardStats>;
+        setStats({
+          totalQuestions: Number(parsed.totalQuestions ?? 0),
+          totalParticipants: Number(parsed.totalParticipants ?? 0),
+          totalResults: Number(parsed.totalResults ?? 0),
+          pendingAdmins: Number(parsed.pendingAdmins ?? 0),
+          pendingParticipants: Number(parsed.pendingParticipants ?? 0),
+        });
+        hasLoadedStatsRef.current = true;
+        return;
+      }
+
+      if (rpcError) {
+        console.warn('RPC get_admin_dashboard_stats belum tersedia/gagal, memakai fallback kueri langsung:', rpcError.message);
+      }
+
+      // Fallback otomatis jika fungsi SQL belum dijalankan
+      const [q, p, r, pa, pp] = await Promise.all([
+        supabase.from('questions').select('id', { count: 'exact', head: true }),
+        supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'participant').eq('is_approved', true),
+        supabase.from('exam_results').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
+        isSuperAdmin
+          ? supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'admin').eq('is_approved', false)
+          : Promise.resolve({ count: 0, error: null }),
+        supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'participant').eq('is_approved', false),
+      ]);
+
+      setStats({
+        totalQuestions: q.count ?? 0,
+        totalParticipants: p.count ?? 0,
+        totalResults: r.count ?? 0,
+        pendingAdmins: pa.count ?? 0,
+        pendingParticipants: pp.count ?? 0,
+      });
+      hasLoadedStatsRef.current = true;
+    } catch (err) {
+      console.error('Gagal memperbarui ringkasan:', err);
+    } finally {
+      setStatsLoading(false);
+      setStatsRefreshing(false);
+    }
+  }, [profile?.id, isSuperAdmin]);
+
+  useEffect(() => {
+    if (profile?.id && !hasLoadedStatsRef.current) {
+      loadStats(false);
+    }
+  }, [profile?.id, loadStats]);
 
   const rawSubPath = location.pathname.split('/admin/')[1];
   const currentSubPath = rawSubPath ? rawSubPath : 'overview';
@@ -138,71 +226,58 @@ export default function AdminDashboard() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.2 }}
         >
-          <Routes>
-            <Route path="/" element={<AdminOverview onNavigate={handleTabChange} isSuperAdmin={isSuperAdmin} />} />
-            <Route path="classroom" element={<ClassroomManager />} />
-            <Route path="packages" element={<PackageManager />} />
-            <Route path="pembahasan-kelas/:packageId" element={<ClassReviewMode />} />
-            <Route path="questions" element={<QuestionManager />} />
-            <Route path="participants" element={<ManageParticipants />} />
-            <Route path="diagnostic" element={<ParticipantDiagnostic />} />
-            <Route path="results" element={<ExamHistoryMonitor />} />
-            <Route path="results/review" element={<ExamReview />} />
-            <Route path="live" element={<LiveScoreMonitor />} />
-            <Route
-              path="admins"
-              element={isSuperAdmin ? <ManageAdmins /> : <Navigate to="/admin" replace />}
-            />
-            <Route path="*" element={<Navigate to="/admin" replace />} />
-          </Routes>
+          <Suspense fallback={<TabLoadingFallback />}>
+            <Routes>
+              <Route
+                path="/"
+                element={
+                  <AdminOverview
+                    onNavigate={handleTabChange}
+                    isSuperAdmin={isSuperAdmin}
+                    stats={stats}
+                    loading={statsLoading}
+                    refreshing={statsRefreshing}
+                    onRefresh={() => loadStats(true)}
+                  />
+                }
+              />
+              <Route path="classroom" element={<ClassroomManager />} />
+              <Route path="packages" element={<PackageManager />} />
+              <Route path="pembahasan-kelas/:packageId" element={<ClassReviewMode />} />
+              <Route path="questions" element={<QuestionManager />} />
+              <Route path="participants" element={<ManageParticipants />} />
+              <Route path="diagnostic" element={<ParticipantDiagnostic />} />
+              <Route path="results" element={<ExamHistoryMonitor />} />
+              <Route path="results/review" element={<ExamReview />} />
+              <Route path="live" element={<LiveScoreMonitor />} />
+              <Route
+                path="admins"
+                element={isSuperAdmin ? <ManageAdmins /> : <Navigate to="/admin" replace />}
+              />
+              <Route path="*" element={<Navigate to="/admin" replace />} />
+            </Routes>
+          </Suspense>
         </motion.div>
       </main>
     </div>
   );
 }
 
-function AdminOverview({ onNavigate, isSuperAdmin }: { onNavigate: (tab: TabPath) => void; isSuperAdmin: boolean }) {
-  const [stats, setStats] = useState<DashboardStats>({
-    totalQuestions: 0,
-    totalParticipants: 0,
-    totalResults: 0,
-    pendingAdmins: 0,
-    pendingParticipants: 0,
-  });
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let isMounted = true;
-    async function load() {
-      try {
-        const [q, p, r, pa, pp] = await Promise.all([
-          supabase.from('questions').select('id', { count: 'exact', head: true }),
-          supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'participant').eq('is_approved', true),
-          supabase.from('exam_results').select('id', { count: 'exact', head: true }).eq('is_deleted', false),
-          isSuperAdmin
-            ? supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'admin').eq('is_approved', false)
-            : Promise.resolve({ count: 0 }),
-          supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'participant').eq('is_approved', false),
-        ]);
-
-        if (isMounted) {
-          setStats({
-            totalQuestions: q.count ?? 0,
-            totalParticipants: p.count ?? 0,
-            totalResults: r.count ?? 0,
-            pendingAdmins: pa.count ?? 0,
-            pendingParticipants: pp.count ?? 0,
-          });
-          setLoading(false);
-        }
-      } catch (err) {
-        console.error('Gagal memperbarui ringkasan:', err);
-      }
-    }
-    load();
-    return () => { isMounted = false; };
-  }, [isSuperAdmin]);
-
+function AdminOverview({
+  onNavigate,
+  isSuperAdmin,
+  stats,
+  loading,
+  refreshing,
+  onRefresh,
+}: {
+  onNavigate: (tab: TabPath) => void;
+  isSuperAdmin: boolean;
+  stats: DashboardStats;
+  loading: boolean;
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
   const statCards = [
     { label: 'Total Soal', value: loading ? '...' : stats.totalQuestions.toString(), tab: 'questions' as TabPath },
     { label: 'Peserta Aktif', value: loading ? '...' : stats.totalParticipants.toString(), tab: 'participants' as TabPath },
@@ -214,6 +289,19 @@ function AdminOverview({ onNavigate, isSuperAdmin }: { onNavigate: (tab: TabPath
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Ringkasan Sistem</h2>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={loading || refreshing}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1e3a8a] hover:text-blue-700 bg-white border border-gray-200 hover:border-blue-200 px-3 py-1.5 rounded-xl shadow-sm transition-colors disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          {refreshing ? 'Memperbarui...' : 'Perbarui Data'}
+        </button>
+      </div>
+
       {hasPendingApproval && (
         <div className="space-y-2">
           {isSuperAdmin && stats.pendingAdmins > 0 && (
