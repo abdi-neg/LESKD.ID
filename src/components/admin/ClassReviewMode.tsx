@@ -1,5 +1,5 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import {
   ArrowLeft,
@@ -13,7 +13,18 @@ import {
   CheckSquare,
   AlertTriangle,
   Calendar,
-  PenTool
+  PenTool,
+  Monitor,
+  Eye,
+  EyeOff,
+  BarChart2,
+  Maximize2,
+  Minimize2,
+  ZoomIn,
+  ZoomOut,
+  Wifi,
+  WifiOff,
+  Lock
 } from 'lucide-react';
 import HybridWhiteboard from './HybridWhiteboard';
 import MathText from '../common/MathText';
@@ -24,6 +35,14 @@ interface StudentAnswer {
   points?: number;
 }
 
+interface OptionCounts {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+}
+
 interface QuestionStat {
   questionData: any;
   correctStudents: StudentAnswer[];
@@ -32,18 +51,92 @@ interface QuestionStat {
   tkpPoint5: StudentAnswer[];
   tkpPoint4: StudentAnswer[];
   tkpPointOthers: StudentAnswer[];
+  optionCounts: OptionCounts;
 }
+
+interface ProjectorAnonStats {
+  totalStudents: number;
+  successRate: number;
+  correctCount: number;
+  wrongCount: number;
+  unansweredCount: number;
+  tkpPoint5Count: number;
+  tkpPoint4Count: number;
+  tkpPointOthersCount: number;
+  optionCounts: OptionCounts;
+}
+
+interface ProjectorSyncPayload {
+  currentIndex: number;
+  totalQuestions: number;
+  selectedDate: string;
+  questionData: any;
+  anonStats: ProjectorAnonStats;
+  showAnswerKey: boolean;
+  showStats: boolean;
+  fontScale: number;
+}
+
+type ChannelMessage =
+  | { type: 'PROJECTOR_READY' }
+  | { type: 'PROJECTOR_CLOSED' }
+  | { type: 'HOST_PING' }
+  | { type: 'SYNC_STATE'; payload: ProjectorSyncPayload };
+
+const extractLetter = (rawContent: any): string => {
+  if (rawContent == null) return '';
+  if (typeof rawContent === 'string') return rawContent.trim().toLowerCase();
+
+  if (typeof rawContent === 'object') {
+    if (rawContent.selectedAnswer) return String(rawContent.selectedAnswer).trim().toLowerCase();
+    if (rawContent.selected_answer) return String(rawContent.selected_answer).trim().toLowerCase();
+    if (rawContent.answer) return String(rawContent.answer).trim().toLowerCase();
+    if (rawContent.value) return String(rawContent.value).trim().toLowerCase();
+    if (rawContent.option) return String(rawContent.option).trim().toLowerCase();
+    if (rawContent.selected) return String(rawContent.selected).trim().toLowerCase();
+    if (rawContent.userAnswer) return String(rawContent.userAnswer).trim().toLowerCase();
+  }
+  return '';
+};
+
+const parseSnapshot = (rawSnap: any) => {
+  let snap = rawSnap;
+  if (typeof snap === 'string') {
+    try { snap = JSON.parse(snap); } catch {}
+  }
+  if (typeof snap === 'string') {
+    try { snap = JSON.parse(snap); } catch {}
+  }
+  return snap;
+};
 
 export default function ClassReviewMode() {
   const { packageId } = useParams<{ packageId: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const isProjectorMode = searchParams.get('mode') === 'projector';
 
-  const [loading, setLoading] = useState(true);
+  // === STATE HOST (LAPTOP TENTOR) ===
+  const [loading, setLoading] = useState(!isProjectorMode);
   const [rawData, setRawData] = useState<any[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
-
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>('all');
+
+  // Kendali tampilan Layar Proyektor (dikelola dari Laptop Tentor)
+  const [projectorConnected, setProjectorConnected] = useState(false);
+  const [lcdShowAnswerKey, setLcdShowAnswerKey] = useState(false);
+  const [lcdShowStats, setLcdShowStats] = useState(true);
+  const [lcdFontScale, setLcdFontScale] = useState<number>(110);
+  const [popupWarning, setPopupWarning] = useState(false);
+
+  const projectorWindowRef = useRef<Window | null>(null);
+  const hostChannelRef = useRef<BroadcastChannel | null>(null);
+  const latestPayloadRef = useRef<ProjectorSyncPayload | null>(null);
+
+  // === STATE PROJECTOR (LAYAR LCD) ===
+  const [projectorPayload, setProjectorPayload] = useState<ProjectorSyncPayload | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // State kendali buka-tutup dan mode Hybrid Whiteboard
   const [isWhiteboardOpen, setIsWhiteboardOpen] = useState(false);
@@ -53,11 +146,58 @@ export default function ClassReviewMode() {
     setWhiteboardMode(nextMode);
   }, []);
 
+  const channelName = `leskd_class_review_${packageId ?? 'default'}`;
+
+  // Fetch data HANYA di jendela Laptop (jendela LCD 0 kueri ke Supabase)
+  const fetchClassData = useCallback(async () => {
+    if (!packageId || isProjectorMode) return;
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('exam_results')
+        .select('participant_id, user_name, review_snapshot, completed_at, started_at')
+        .eq('package_id', packageId)
+        .not('review_snapshot', 'is', null);
+
+      if (error) throw error;
+
+      if (data && data.length > 0) {
+        setRawData(data);
+
+        const datesMap = new Map<string, number>();
+        data.forEach((item) => {
+          const dateStr = item.completed_at ? item.completed_at : item.started_at;
+          if (dateStr) {
+            const dateObj = new Date(dateStr);
+            const formattedDate = dateObj.toLocaleDateString('id-ID', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            });
+            if (!datesMap.has(formattedDate)) {
+              datesMap.set(formattedDate, dateObj.getTime());
+            }
+          }
+        });
+
+        const sortedDates = Array.from(datesMap.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map((entry) => entry[0]);
+
+        setAvailableDates(sortedDates);
+      }
+    } catch (error) {
+      console.error('Gagal menarik data pembahasan kelas:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, [packageId, isProjectorMode]);
+
   useEffect(() => {
-    if (packageId) {
+    if (!isProjectorMode && packageId) {
       fetchClassData();
     }
-  }, [packageId]);
+  }, [packageId, isProjectorMode, fetchClassData]);
 
   useEffect(() => {
     setCurrentIndex(0);
@@ -81,74 +221,29 @@ export default function ClassReviewMode() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const extractLetter = (rawContent: any): string => {
-    if (rawContent == null) return '';
-    if (typeof rawContent === 'string') return rawContent.trim().toLowerCase();
+  // Pantau status fullscreen di mode Proyektor
+  useEffect(() => {
+    if (!isProjectorMode) return;
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, [isProjectorMode]);
 
-    if (typeof rawContent === 'object') {
-      if (rawContent.selectedAnswer) return String(rawContent.selectedAnswer).trim().toLowerCase();
-      if (rawContent.selected_answer) return String(rawContent.selected_answer).trim().toLowerCase();
-      if (rawContent.answer) return String(rawContent.answer).trim().toLowerCase();
-      if (rawContent.value) return String(rawContent.value).trim().toLowerCase();
-      if (rawContent.option) return String(rawContent.option).trim().toLowerCase();
-      if (rawContent.selected) return String(rawContent.selected).trim().toLowerCase();
-      if (rawContent.userAnswer) return String(rawContent.userAnswer).trim().toLowerCase();
-    }
-    return '';
-  };
-
-  const parseSnapshot = (rawSnap: any) => {
-    let snap = rawSnap;
-    if (typeof snap === 'string') {
-      try { snap = JSON.parse(snap); } catch (e) {}
-    }
-    if (typeof snap === 'string') {
-      try { snap = JSON.parse(snap); } catch (e) {}
-    }
-    return snap;
-  };
-
-  const fetchClassData = async () => {
-    setLoading(true);
+  const toggleFullscreen = async () => {
     try {
-      const { data, error } = await supabase
-        .from('exam_results')
-        .select('participant_id, user_name, review_snapshot, completed_at, started_at')
-        .eq('package_id', packageId)
-        .not('review_snapshot', 'is', null);
-
-      if (error) throw error;
-
-      if (data && data.length > 0) {
-        setRawData(data);
-
-        const datesMap = new Map<string, number>();
-        data.forEach((item) => {
-          const dateStr = item.completed_at ? item.completed_at : item.started_at;
-          if (dateStr) {
-            const dateObj = new Date(dateStr);
-            const formattedDate = dateObj.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-            if (!datesMap.has(formattedDate)) {
-              datesMap.set(formattedDate, dateObj.getTime());
-            }
-          }
-        });
-
-        const sortedDates = Array.from(datesMap.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map((entry) => entry[0]);
-
-        setAvailableDates(sortedDates);
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
       }
-    } catch (error) {
-      console.error('Gagal menarik data pembahasan kelas:', error);
-    } finally {
-      setLoading(false);
+    } catch {
+      // Browser membatasi fullscreen otomatis; pengguna bisa tekan F11
     }
   };
 
+  // === KOMPUTASI STATISTIK (HANYA DI HOST) ===
   const questionsStats = useMemo(() => {
-    if (rawData.length === 0) return [];
+    if (isProjectorMode || rawData.length === 0) return [];
 
     const groupedData = new Map<string, QuestionStat>();
 
@@ -165,7 +260,8 @@ export default function ClassReviewMode() {
               unansweredStudents: [],
               tkpPoint5: [],
               tkpPoint4: [],
-              tkpPointOthers: []
+              tkpPointOthers: [],
+              optionCounts: { a: 0, b: 0, c: 0, d: 0, e: 0 },
             });
           }
         });
@@ -177,7 +273,11 @@ export default function ClassReviewMode() {
       : rawData.filter((row) => {
           const dateStr = row.completed_at ? row.completed_at : row.started_at;
           if (!dateStr) return false;
-          const formattedDate = new Date(dateStr).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+          const formattedDate = new Date(dateStr).toLocaleDateString('id-ID', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          });
           return formattedDate === selectedDate;
         });
 
@@ -208,27 +308,31 @@ export default function ClassReviewMode() {
 
           if (!isValidOption) {
             stat.unansweredStudents.push({ name: studentName, answer: '-' });
-          } else if (isTKP) {
-            const pointKey = `points_${parsedUserAnswer}`;
-            const rawPts = Number(q[pointKey]);
-            const points = Number.isNaN(rawPts) ? 0 : rawPts;
-            const studentRecord = { name: studentName, answer: displayAnswer, points };
-
-            if (points === 5) {
-              stat.tkpPoint5.push(studentRecord);
-            } else if (points === 4) {
-              stat.tkpPoint4.push(studentRecord);
-            } else {
-              stat.tkpPointOthers.push(studentRecord);
-            }
-            if (points === 5) stat.correctStudents.push(studentRecord);
-            else stat.wrongStudents.push(studentRecord);
           } else {
-            const parsedCorrectAnswer = extractLetter(q.correct_answer ?? q.correctAnswer);
-            if (parsedUserAnswer === parsedCorrectAnswer) {
-              stat.correctStudents.push({ name: studentName, answer: displayAnswer });
+            stat.optionCounts[parsedUserAnswer as keyof OptionCounts] += 1;
+
+            if (isTKP) {
+              const pointKey = `points_${parsedUserAnswer}`;
+              const rawPts = Number(q[pointKey]);
+              const points = Number.isNaN(rawPts) ? 0 : rawPts;
+              const studentRecord = { name: studentName, answer: displayAnswer, points };
+
+              if (points === 5) {
+                stat.tkpPoint5.push(studentRecord);
+              } else if (points === 4) {
+                stat.tkpPoint4.push(studentRecord);
+              } else {
+                stat.tkpPointOthers.push(studentRecord);
+              }
+              if (points === 5) stat.correctStudents.push(studentRecord);
+              else stat.wrongStudents.push(studentRecord);
             } else {
-              stat.wrongStudents.push({ name: studentName, answer: displayAnswer });
+              const parsedCorrectAnswer = extractLetter(q.correct_answer ?? q.correctAnswer);
+              if (parsedUserAnswer === parsedCorrectAnswer) {
+                stat.correctStudents.push({ name: studentName, answer: displayAnswer });
+              } else {
+                stat.wrongStudents.push({ name: studentName, answer: displayAnswer });
+              }
             }
           }
         });
@@ -241,8 +345,533 @@ export default function ClassReviewMode() {
     });
 
     return finalStats;
-  }, [rawData, selectedDate]);
+  }, [rawData, selectedDate, isProjectorMode]);
 
+  // Susun payload ANONIM (tanpa 1 pun nama siswa) untuk dikirim ke layar LCD
+  const currentProjectorPayload = useMemo<ProjectorSyncPayload | null>(() => {
+    if (isProjectorMode) return null;
+    const stat = questionsStats[currentIndex];
+    if (!stat || !stat.questionData) return null;
+
+    const totalStudents =
+      stat.correctStudents.length + stat.wrongStudents.length + stat.unansweredStudents.length;
+    const successRate =
+      totalStudents > 0 ? Math.round((stat.correctStudents.length / totalStudents) * 100) : 0;
+
+    return {
+      currentIndex,
+      totalQuestions: questionsStats.length,
+      selectedDate,
+      questionData: stat.questionData,
+      anonStats: {
+        totalStudents,
+        successRate,
+        correctCount: stat.correctStudents.length,
+        wrongCount: stat.wrongStudents.length,
+        unansweredCount: stat.unansweredStudents.length,
+        tkpPoint5Count: stat.tkpPoint5.length,
+        tkpPoint4Count: stat.tkpPoint4.length,
+        tkpPointOthersCount: stat.tkpPointOthers.length,
+        optionCounts: { ...stat.optionCounts },
+      },
+      showAnswerKey: lcdShowAnswerKey,
+      showStats: lcdShowStats,
+      fontScale: lcdFontScale,
+    };
+  }, [
+    isProjectorMode,
+    questionsStats,
+    currentIndex,
+    selectedDate,
+    lcdShowAnswerKey,
+    lcdShowStats,
+    lcdFontScale,
+  ]);
+
+  useEffect(() => {
+    latestPayloadRef.current = currentProjectorPayload;
+  }, [currentProjectorPayload]);
+
+  // === CHANNEL KOMUNIKASI HOST (LAPTOP) ===
+  useEffect(() => {
+    if (isProjectorMode || typeof BroadcastChannel === 'undefined') return;
+
+    const channel = new BroadcastChannel(channelName);
+    hostChannelRef.current = channel;
+
+    channel.onmessage = (event: MessageEvent<ChannelMessage>) => {
+      const msg = event.data;
+      if (!msg) return;
+
+      if (msg.type === 'PROJECTOR_READY') {
+        setProjectorConnected(true);
+        if (latestPayloadRef.current) {
+          channel.postMessage({
+            type: 'SYNC_STATE',
+            payload: latestPayloadRef.current,
+          } satisfies ChannelMessage);
+        }
+      } else if (msg.type === 'PROJECTOR_CLOSED') {
+        setProjectorConnected(false);
+      }
+    };
+
+    // Jika jendela LCD sudah terbuka lebih dulu lalu Host di-refresh, panggil ulang sinkronisasi
+    channel.postMessage({ type: 'HOST_PING' } satisfies ChannelMessage);
+
+    return () => {
+      channel.close();
+      hostChannelRef.current = null;
+    };
+  }, [isProjectorMode, channelName]);
+
+  // Kirim pembaruan seketika ke LCD setiap kali Tentor pindah soal atau ubah kendali LCD
+  useEffect(() => {
+    if (isProjectorMode || !currentProjectorPayload || !hostChannelRef.current) return;
+    hostChannelRef.current.postMessage({
+      type: 'SYNC_STATE',
+      payload: currentProjectorPayload,
+    } satisfies ChannelMessage);
+  }, [isProjectorMode, currentProjectorPayload]);
+
+  // === CHANNEL KOMUNIKASI PROJECTOR (LAYAR LCD) ===
+  useEffect(() => {
+    if (!isProjectorMode || typeof BroadcastChannel === 'undefined') return;
+
+    const channel = new BroadcastChannel(channelName);
+
+    const requestSync = () => {
+      channel.postMessage({ type: 'PROJECTOR_READY' } satisfies ChannelMessage);
+    };
+
+    channel.onmessage = (event: MessageEvent<ChannelMessage>) => {
+      const msg = event.data;
+      if (!msg) return;
+
+      if (msg.type === 'SYNC_STATE') {
+        setProjectorPayload(msg.payload);
+      } else if (msg.type === 'HOST_PING') {
+        requestSync();
+      }
+    };
+
+    requestSync();
+    const retryTimer = setInterval(() => {
+      requestSync();
+    }, 2000);
+
+    const handleBeforeUnload = () => {
+      channel.postMessage({ type: 'PROJECTOR_CLOSED' } satisfies ChannelMessage);
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      clearInterval(retryTimer);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      channel.postMessage({ type: 'PROJECTOR_CLOSED' } satisfies ChannelMessage);
+      channel.close();
+    };
+  }, [isProjectorMode, channelName]);
+
+  // Tutup retry otomatis di proyektor secara halus — payload tetap diperbarui setiap Host mengirim SYNC_STATE
+  const handleOpenProjectorWindow = () => {
+    setPopupWarning(false);
+
+    if (projectorWindowRef.current && !projectorWindowRef.current.closed) {
+      projectorWindowRef.current.focus();
+      if (latestPayloadRef.current && hostChannelRef.current) {
+        hostChannelRef.current.postMessage({
+          type: 'SYNC_STATE',
+          payload: latestPayloadRef.current,
+        } satisfies ChannelMessage);
+      }
+      return;
+    }
+
+    const projectorUrl = `${window.location.origin}/admin/pembahasan-kelas/${packageId}?mode=projector`;
+    const win = window.open(
+      projectorUrl,
+      `leskd_projector_${packageId}`,
+      'popup=yes,width=1280,height=800,menubar=no,toolbar=no,location=no,status=no'
+    );
+
+    if (!win) {
+      setPopupWarning(true);
+      return;
+    }
+
+    projectorWindowRef.current = win;
+    setProjectorConnected(true);
+  };
+
+  // =========================================================================
+  // TAMPILAN 1: LAYAR PROYEKTOR LCD (?mode=projector) — 100% BEBAS NAMA SISWA
+  // =========================================================================
+  if (isProjectorMode) {
+    const isBoardSplit = isWhiteboardOpen && whiteboardMode === 'board';
+
+    if (!projectorPayload) {
+      return (
+        <div className="min-h-[85vh] flex flex-col items-center justify-center text-center px-6 space-y-5">
+          <div className="w-16 h-16 rounded-3xl bg-[#1e3a8a]/10 text-[#1e3a8a] flex items-center justify-center animate-pulse">
+            <Monitor className="w-8 h-8" />
+          </div>
+          <div className="space-y-1.5 max-w-md">
+            <h1 className="text-2xl font-extrabold text-[#1e3a8a]">Layar Proyektor LESKD.ID</h1>
+            <p className="text-gray-500 text-sm leading-relaxed">
+              Menunggu sinkronisasi dari jendela Laptop Tentor... Pastikan halaman <strong>Bahas Kelas</strong> tetap terbuka pada profil browser yang sama.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
+    const {
+      currentIndex: lcdIndex,
+      totalQuestions: lcdTotal,
+      selectedDate: lcdDate,
+      questionData: q,
+      anonStats,
+      showAnswerKey,
+      showStats,
+      fontScale,
+    } = projectorPayload;
+
+    const isTKP = q.category === 'TKP';
+    const scaleFactor = fontScale / 100;
+
+    return (
+      <>
+        <div
+          className={`space-y-6 transition-all ${
+            isBoardSplit ? 'md:pr-[47%] lg:pr-[45%]' : ''
+          }`}
+        >
+          {/* HEADER BERSIH PROYEKTOR */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-5 py-3.5 rounded-3xl shadow-sm border border-gray-100">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="text-[#1e3a8a] font-black text-lg tracking-tight">LESKD.ID</span>
+              <span className="h-5 w-px bg-gray-200 hidden sm:inline-block" />
+              <span className="bg-[#1e3a8a] text-white px-4 py-1.5 rounded-2xl text-sm font-extrabold">
+                Soal {lcdIndex + 1} / {lcdTotal}
+              </span>
+              <span className="bg-[#1e3a8a]/10 text-[#1e3a8a] px-3 py-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wider">
+                {q.category ? q.category : 'Umum'}
+              </span>
+              {(q.sub_kategori ?? q.sub_category) && (
+                <span className="bg-gray-100 text-gray-600 px-3 py-1.5 rounded-xl text-xs font-bold uppercase tracking-wider">
+                  {q.sub_kategori ?? q.sub_category}
+                </span>
+              )}
+              {lcdDate !== 'all' && (
+                <span className="bg-blue-50 text-[#1e3a8a] px-3 py-1.5 rounded-xl text-xs font-bold">
+                  Sesi: {lcdDate}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsWhiteboardOpen((prev) => !prev)}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
+                  isWhiteboardOpen
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-gray-50 hover:bg-gray-100 text-gray-600 border-gray-200'
+                }`}
+                title="Coret langsung di LCD (Pintasan: W)"
+              >
+                <PenTool className="w-3.5 h-3.5" />
+                <span>{isWhiteboardOpen ? 'Tutup Coretan' : 'Coret'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-gray-50 hover:bg-gray-100 text-gray-600 border border-gray-200 transition-colors"
+                title="Layar Penuh (atau tekan F11)"
+              >
+                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{isFullscreen ? 'Keluar Penuh' : 'Layar Penuh'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className={`grid grid-cols-1 gap-6 ${!isBoardSplit && showStats ? 'lg:grid-cols-12' : ''}`}>
+            {/* AREA SOAL & PEMBAHASAN PROYEKTOR */}
+            <div className={`${!isBoardSplit && showStats ? 'lg:col-span-8' : ''} space-y-6`}>
+              <div className="bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
+                <div
+                  className="text-gray-900 mb-6 leading-relaxed whitespace-pre-wrap font-medium"
+                  style={{ fontSize: `${1.125 * scaleFactor}rem` }}
+                >
+                  <MathText text={q.question_text ?? q.questionText} />
+                </div>
+
+                {q.image_url && (
+                  <img
+                    src={q.image_url}
+                    alt="Soal"
+                    className="max-h-96 object-contain mb-6 rounded-2xl border border-gray-100 shadow-sm mx-auto"
+                  />
+                )}
+
+                <div className="space-y-3">
+                  {(['a', 'b', 'c', 'd', 'e'] as const).map((opt) => {
+                    const text = q[`option_${opt}`];
+                    const optImg = q[`option_${opt}_image`];
+                    if (!text && !optImg) return null;
+
+                    let tkpPoints = 0;
+                    let optionStyle = 'bg-white border-gray-200 shadow-sm';
+                    let circleStyle = 'bg-gray-50 text-gray-600 border border-gray-200';
+                    let textStyle = 'text-gray-800 font-medium';
+                    let badgeStyle = '';
+
+                    if (showAnswerKey) {
+                      if (isTKP) {
+                        const rawTkpPts = Number(q[`points_${opt}`]);
+                        tkpPoints = Number.isNaN(rawTkpPts) ? 0 : rawTkpPts;
+                        if (tkpPoints === 5) {
+                          optionStyle = 'bg-emerald-50/70 border-emerald-300 shadow-sm';
+                          circleStyle = 'bg-emerald-600 text-white border-none';
+                          textStyle = 'text-emerald-950 font-bold';
+                          badgeStyle = 'bg-emerald-600 text-white';
+                        } else if (tkpPoints === 4) {
+                          badgeStyle = 'bg-emerald-100 text-emerald-700';
+                        } else {
+                          badgeStyle = 'bg-gray-100 text-gray-600';
+                        }
+                      } else {
+                        const isCorrect = extractLetter(q.correct_answer ?? q.correctAnswer) === opt;
+                        if (isCorrect) {
+                          optionStyle = 'bg-emerald-50/80 border-emerald-300 shadow-sm';
+                          circleStyle = 'bg-emerald-500 text-white border-none shadow-md';
+                          textStyle = 'text-emerald-950 font-bold';
+                        }
+                      }
+                    }
+
+                    const optCount = anonStats.optionCounts[opt] ?? 0;
+                    const optPct = anonStats.totalStudents > 0
+                      ? Math.round((optCount / anonStats.totalStudents) * 100)
+                      : 0;
+
+                    return (
+                      <div
+                        key={opt}
+                        className={`p-4 rounded-2xl border transition-all flex justify-between items-center gap-4 ${optionStyle}`}
+                      >
+                        <div className="flex gap-4 flex-1 items-start">
+                          <div className={`w-10 h-10 flex-shrink-0 flex items-center justify-center rounded-xl font-extrabold text-base ${circleStyle}`}>
+                            {opt.toUpperCase()}
+                          </div>
+                          <div className="flex-1 space-y-2 pt-1">
+                            {text && (
+                              <div
+                                className={textStyle}
+                                style={{ fontSize: `${1.05 * scaleFactor}rem` }}
+                              >
+                                <MathText text={text} />
+                              </div>
+                            )}
+                            {optImg && (
+                              <img
+                                src={optImg}
+                                alt={`Opsi ${opt.toUpperCase()}`}
+                                className="max-h-36 object-contain rounded-xl border border-gray-100"
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                          {showStats && anonStats.totalStudents > 0 && (
+                            <span className="px-2.5 py-1 rounded-lg text-xs font-extrabold bg-slate-100 text-slate-600">
+                              {optPct}%
+                            </span>
+                          )}
+                          {showAnswerKey && isTKP && (
+                            <div className={`px-3 py-1.5 rounded-lg text-xs font-black ${badgeStyle}`}>
+                              Poin {tkpPoints}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* PEMBAHASAN RESMI — HANYA MUNCUL JIKA TENTOR MEMBUKA KUNCI DI LCD */}
+              {showAnswerKey ? (
+                <div className="bg-gradient-to-br from-[#1e3a8a]/5 to-blue-50/70 p-6 sm:p-8 rounded-3xl shadow-sm border border-blue-200/70">
+                  <h3 className="text-xl font-extrabold text-[#1e3a8a] mb-4 flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#1e3a8a] to-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-200">
+                      💡
+                    </div>
+                    Pembahasan Resmi
+                  </h3>
+                  <div
+                    className="text-gray-800 leading-relaxed whitespace-pre-wrap font-medium"
+                    style={{ fontSize: `${1.02 * scaleFactor}rem` }}
+                  >
+                    {q.explanation ? (
+                      <MathText text={q.explanation} />
+                    ) : (
+                      'Belum ada pembahasan yang ditambahkan pada database soal ini.'
+                    )}
+                  </div>
+                  {q.explanation_image_url && (
+                    <img
+                      src={q.explanation_image_url}
+                      alt="Pembahasan"
+                      className="mt-6 max-h-96 object-contain rounded-2xl border border-blue-200/50 shadow-sm mx-auto"
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="bg-slate-50 border border-dashed border-slate-200 rounded-3xl px-6 py-5 flex items-center justify-center gap-3 text-slate-500 text-sm font-semibold">
+                  <Lock className="w-4 h-4 text-slate-400" />
+                  <span>Mode Diskusi Kelas — Kunci jawaban & pembahasan akan dibuka oleh Tentor</span>
+                </div>
+              )}
+            </div>
+
+            {/* PANEL KANAN PROYEKTOR: STATISTIK KELAS 100% ANONIM (TANPA NAMA SISWA) */}
+            {showStats && (
+              <div className={`${!isBoardSplit ? 'lg:col-span-4' : ''} space-y-5`}>
+                {/* Ringkasan Keberhasilan (tampil saat kunci dibuka agar tidak membocorkan kunci) */}
+                {showAnswerKey && (
+                  <div className="bg-white p-7 rounded-3xl shadow-sm border border-gray-100 text-center relative overflow-hidden">
+                    <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-[#1e3a8a] to-blue-400" />
+                    <h3 className="text-gray-400 font-bold mb-2 text-xs uppercase tracking-widest">
+                      {isTKP ? 'Kelas Mendapat Poin 5' : 'Tingkat Keberhasilan Kelas'}
+                    </h3>
+                    <div
+                      className={`text-6xl font-black my-4 tracking-tighter ${
+                        anonStats.totalStudents === 0
+                          ? 'text-gray-400'
+                          : anonStats.successRate >= 50
+                            ? 'text-emerald-500'
+                            : 'text-rose-500'
+                      }`}
+                    >
+                      {anonStats.totalStudents === 0 ? '-' : `${anonStats.successRate}%`}
+                    </div>
+                    <div className="inline-flex items-center gap-2 bg-gray-50 px-4 py-2 rounded-xl border border-gray-100">
+                      <Users className="w-4 h-4 text-gray-400" />
+                      <span className="text-sm font-semibold text-gray-600">
+                        {anonStats.correctCount} dari {anonStats.totalStudents} peserta {isTKP ? 'poin 5' : 'benar'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Sebaran Opsi A-E Anonim */}
+                <div className="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-extrabold text-[#1e3a8a] flex items-center gap-2 uppercase tracking-wider">
+                      <BarChart2 className="w-4 h-4" /> Sebaran Jawaban Kelas
+                    </h3>
+                    <span className="text-xs font-bold text-gray-400">
+                      {anonStats.totalStudents} Peserta
+                    </span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {(['a', 'b', 'c', 'd', 'e'] as const).map((opt) => {
+                      const count = anonStats.optionCounts[opt] ?? 0;
+                      const pct = anonStats.totalStudents > 0
+                        ? Math.round((count / anonStats.totalStudents) * 100)
+                        : 0;
+
+                      const isCorrectOpt = !isTKP && extractLetter(q.correct_answer ?? q.correctAnswer) === opt;
+                      const isTkpMaxOpt = isTKP && Number(q[`points_${opt}`]) === 5;
+                      const highlightGreen = showAnswerKey && (isCorrectOpt || isTkpMaxOpt);
+
+                      return (
+                        <div key={opt} className="space-y-1">
+                          <div className="flex justify-between text-xs font-bold">
+                            <span className={highlightGreen ? 'text-emerald-700' : 'text-gray-700'}>
+                              Opsi {opt.toUpperCase()} {highlightGreen ? '✓' : ''}
+                            </span>
+                            <span className={highlightGreen ? 'text-emerald-700' : 'text-gray-500'}>
+                              {count} org ({pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-3 bg-gray-100 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                highlightGreen ? 'bg-emerald-500' : 'bg-[#1e3a8a]/80'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {anonStats.unansweredCount > 0 && (
+                      <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-xs font-bold text-amber-700">
+                        <span className="flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5" /> Kosong / Dilewati
+                        </span>
+                        <span>{anonStats.unansweredCount} org</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Ringkasan Angka (tanpa daftar nama) saat Kunci Dibuka */}
+                {showAnswerKey && (
+                  <div className="grid grid-cols-2 gap-3">
+                    {isTKP ? (
+                      <>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-center">
+                          <p className="text-xs font-bold text-emerald-700">Poin 5</p>
+                          <p className="text-2xl font-black text-emerald-800 mt-1">{anonStats.tkpPoint5Count}</p>
+                        </div>
+                        <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 text-center">
+                          <p className="text-xs font-bold text-blue-700">Poin 4</p>
+                          <p className="text-2xl font-black text-blue-800 mt-1">{anonStats.tkpPoint4Count}</p>
+                        </div>
+                        <div className="col-span-2 bg-gray-50 border border-gray-200 rounded-2xl p-3 text-center flex items-center justify-between px-5">
+                          <span className="text-xs font-bold text-gray-600">Poin 1–3</span>
+                          <span className="text-lg font-black text-gray-700">{anonStats.tkpPointOthersCount} peserta</span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-center">
+                          <p className="text-xs font-bold text-emerald-700">Benar</p>
+                          <p className="text-2xl font-black text-emerald-800 mt-1">{anonStats.correctCount}</p>
+                        </div>
+                        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-center">
+                          <p className="text-xs font-bold text-rose-700">Salah</p>
+                          <p className="text-2xl font-black text-rose-800 mt-1">{anonStats.wrongCount}</p>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <HybridWhiteboard
+          isOpen={isWhiteboardOpen}
+          onClose={() => setIsWhiteboardOpen(false)}
+          questionKey={`lcd-${lcdIndex}-${lcdDate}`}
+          onModeChange={handleWhiteboardModeChange}
+        />
+      </>
+    );
+  }
+
+  // =========================================================================
+  // TAMPILAN 2: LAYAR LAPTOP TENTOR (HOST) — NAMA LENGKAP + KENDALI PROYEKTOR
+  // =========================================================================
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64 text-[#1e3a8a] font-bold animate-pulse text-lg">
@@ -266,16 +895,18 @@ export default function ClassReviewMode() {
   }
 
   const currentStat = questionsStats[currentIndex];
-  if (!currentStat) return null;
-  if (!currentStat.questionData) return null;
+  if (!currentStat || !currentStat.questionData) return null;
 
   const q = currentStat.questionData;
   const isTKP = q.category === 'TKP';
 
-  const totalStudents = currentStat.correctStudents.length + currentStat.wrongStudents.length + currentStat.unansweredStudents.length;
-  const successRate = totalStudents > 0 ? Math.round((currentStat.correctStudents.length / totalStudents) * 100) : 0;
+  const totalStudents =
+    currentStat.correctStudents.length +
+    currentStat.wrongStudents.length +
+    currentStat.unansweredStudents.length;
+  const successRate =
+    totalStudents > 0 ? Math.round((currentStat.correctStudents.length / totalStudents) * 100) : 0;
 
-  // Geser layar & ubah ke 1 kolom saat Panel Samping Whiteboard aktif agar teks soal tetap lega
   const isBoardSplit = isWhiteboardOpen && whiteboardMode === 'board';
 
   return (
@@ -285,7 +916,6 @@ export default function ClassReviewMode() {
           isBoardSplit ? 'md:pr-[47%] lg:pr-[45%]' : ''
         }`}
       >
-
         {/* HEADER NAVIGASI, FILTER TANGGAL & TOMBOL WHITEBOARD */}
         <div className="flex flex-col sm:flex-row justify-between items-center bg-white p-4 sm:p-5 rounded-3xl shadow-sm border border-gray-100 gap-4">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -358,9 +988,106 @@ export default function ClassReviewMode() {
           </div>
         </div>
 
-        <div className={`grid grid-cols-1 gap-4 md:gap-6 ${isBoardSplit ? '' : 'md:grid-cols-3'}`}>
+        {/* PANEL KENDALI PROYEKTOR LCD (EXTEND DISPLAY / ZOOM) */}
+        <div className="bg-slate-900 text-slate-100 p-4 sm:px-5 rounded-3xl shadow-md border border-slate-800 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleOpenProjectorWindow}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold transition-all shadow-sm ${
+                projectorConnected
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                  : 'bg-indigo-500 hover:bg-indigo-400 text-white'
+              }`}
+            >
+              <Monitor className="w-4 h-4" />
+              <span>{projectorConnected ? 'Fokus Layar Proyektor' : 'Buka Layar Proyektor (LCD)'}</span>
+            </button>
 
-          {/* BAGIAN KIRI: SOAL DAN PEMBAHASAN */}
+            <div className="flex items-center gap-1.5 text-xs font-semibold">
+              {projectorConnected ? (
+                <>
+                  <Wifi className="w-4 h-4 text-emerald-400" />
+                  <span className="text-emerald-300">LCD Terhubung (Nama Siswa Tersensor)</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-4 h-4 text-slate-500" />
+                  <span className="text-slate-400">Geser jendela LCD ke layar Extend / Share Zoom</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            {/* Toggle Kunci & Pembahasan di LCD */}
+            <button
+              type="button"
+              onClick={() => setLcdShowAnswerKey((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                lcdShowAnswerKey
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              }`}
+              title="Buka atau sembunyikan kunci jawaban & pembahasan pada layar LCD siswa"
+            >
+              {lcdShowAnswerKey ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              <span>{lcdShowAnswerKey ? 'Kunci LCD: Tampil' : 'Kunci LCD: Tersembunyi'}</span>
+            </button>
+
+            {/* Toggle Grafik Statistik Anonim di LCD */}
+            <button
+              type="button"
+              onClick={() => setLcdShowStats((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                lcdShowStats
+                  ? 'bg-blue-500/15 border-blue-500/40 text-blue-300 hover:bg-blue-500/25'
+                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700'
+              }`}
+              title="Tampilkan atau sembunyikan grafik persentase jawaban anonim di layar LCD"
+            >
+              <BarChart2 className="w-3.5 h-3.5" />
+              <span>{lcdShowStats ? 'Grafik LCD: Tampil' : 'Grafik LCD: Sembunyi'}</span>
+            </button>
+
+            {/* Kontrol Ukuran Teks LCD */}
+            <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => setLcdFontScale((s) => Math.max(90, s - 10))}
+                disabled={lcdFontScale <= 90}
+                className="p-1.5 rounded-lg hover:bg-slate-700 text-slate-300 disabled:opacity-40"
+                title="Perkecil teks di LCD"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[11px] font-mono font-bold text-slate-200 px-1.5 min-w-[44px] text-center">
+                {lcdFontScale}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setLcdFontScale((s) => Math.min(150, s + 10))}
+                disabled={lcdFontScale >= 150}
+                className="p-1.5 rounded-lg hover:bg-slate-700 text-slate-300 disabled:opacity-40"
+                title="Perbesar teks di LCD"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {popupWarning && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold px-4 py-3 rounded-2xl flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0 text-amber-600" />
+            <span>
+              Browser memblokir jendela pop-up. Izinkan pop-up untuk <strong>leskd.id</strong> di bilah alamat browser, lalu klik <strong>Buka Layar Proyektor</strong> lagi.
+            </span>
+          </div>
+        )}
+
+        <div className={`grid grid-cols-1 gap-4 md:gap-6 ${isBoardSplit ? '' : 'md:grid-cols-3'}`}>
+          {/* BAGIAN KIRI: SOAL DAN PEMBAHASAN (SELALU LENGKAP UNTUK TENTOR) */}
           <div className={`${isBoardSplit ? '' : 'md:col-span-2'} space-y-6`}>
             <div className="bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
               <div className="flex items-center gap-2 mb-5 pb-5 border-b border-gray-50 flex-wrap">
@@ -380,10 +1107,11 @@ export default function ClassReviewMode() {
               )}
 
               <div className="space-y-3">
-                {['a', 'b', 'c', 'd', 'e'].map((opt) => {
+                {(['a', 'b', 'c', 'd', 'e'] as const).map((opt) => {
                   const optKey = `option_${opt}`;
                   const text = q[optKey];
-                  if (!text) return null;
+                  const optImg = q[`option_${opt}_image`];
+                  if (!text && !optImg) return null;
 
                   let isCorrect = false;
                   let tkpPoints = 0;
@@ -422,12 +1150,19 @@ export default function ClassReviewMode() {
 
                   return (
                     <div key={opt} className={`p-4 rounded-2xl border transition-all flex justify-between items-center ${optionStyle}`}>
-                      <div className="flex gap-4">
+                      <div className="flex gap-4 flex-1 items-start">
                         <div className={`w-9 h-9 flex-shrink-0 flex items-center justify-center rounded-xl font-extrabold text-sm ${circleStyle}`}>
                           {opt.toUpperCase()}
                         </div>
-                        <div className={`flex-1 pt-1.5 ${textStyle}`}>
-                          <MathText text={text} />
+                        <div className={`flex-1 pt-1.5 space-y-2 ${textStyle}`}>
+                          {text && <MathText text={text} />}
+                          {optImg && (
+                            <img
+                              src={optImg}
+                              alt={`Opsi ${opt.toUpperCase()}`}
+                              className="max-h-32 object-contain rounded-xl border border-gray-100"
+                            />
+                          )}
                         </div>
                       </div>
                       {isTKP && (
@@ -463,7 +1198,7 @@ export default function ClassReviewMode() {
             </div>
           </div>
 
-          {/* BAGIAN KANAN: STATISTIK SISWA */}
+          {/* BAGIAN KANAN: STATISTIK + NAMA ASLI SISWA (KHUSUS LAYAR LAPTOP TENTOR) */}
           <div className="space-y-6">
             <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 text-center relative overflow-hidden">
               <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-[#1e3a8a] to-blue-400"></div>
@@ -615,7 +1350,6 @@ export default function ClassReviewMode() {
                 </div>
               </div>
             )}
-
           </div>
         </div>
       </div>
