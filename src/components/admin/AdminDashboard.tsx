@@ -54,6 +54,7 @@ export default function AdminDashboard() {
 
   const profile = state.profile;
   const isSuperAdmin = profile?.role === 'super_admin';
+  const isProjectorMode = new URLSearchParams(location.search).get('mode') === 'projector';
 
   // Simpan stats di induk AdminDashboard agar tidak reset jadi "..." setiap pindah tab
   const [stats, setStats] = useState<DashboardStats>(INITIAL_STATS);
@@ -118,11 +119,12 @@ export default function AdminDashboard() {
     }
   }, [profile?.id, isSuperAdmin]);
 
+  // Lewati pemuatan RPC statistik saat jendela dibuka dalam Mode Proyektor (?mode=projector)
   useEffect(() => {
-    if (profile?.id && !hasLoadedStatsRef.current) {
+    if (profile?.id && !isProjectorMode && !hasLoadedStatsRef.current) {
       loadStats(false);
     }
-  }, [profile?.id, loadStats]);
+  }, [profile?.id, isProjectorMode, loadStats]);
 
   const rawSubPath = location.pathname.split('/admin/')[1];
   const currentSubPath = rawSubPath ? rawSubPath : 'overview';
@@ -169,57 +171,63 @@ export default function AdminDashboard() {
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
-      <header className="bg-[#1e3a8a] text-white shadow-lg sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span
-              className="text-white font-extrabold text-lg cursor-pointer"
-              onClick={() => handleTabChange('overview')}
-            >
-              LESKD.ID
-            </span>
-            <span className="hidden sm:inline text-xs font-semibold px-2.5 py-1 rounded-full bg-white/20 text-white">
-              {isSuperAdmin ? 'Super Admin' : 'Admin'}
-            </span>
+      {!isProjectorMode && (
+        <header className="bg-[#1e3a8a] text-white shadow-lg sticky top-0 z-40">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <span
+                className="text-white font-extrabold text-lg cursor-pointer"
+                onClick={() => handleTabChange('overview')}
+              >
+                LESKD.ID
+              </span>
+              <span className="hidden sm:inline text-xs font-semibold px-2.5 py-1 rounded-full bg-white/20 text-white">
+                {isSuperAdmin ? 'Super Admin' : 'Admin'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <span className="hidden sm:block text-blue-200 text-sm truncate max-w-[160px]">{profile?.full_name}</span>
+              <button
+                onClick={signOut}
+                className="flex items-center gap-2 bg-white/10 hover:bg-white/20 text-white text-sm font-medium px-3 py-2 rounded-xl transition-colors"
+              >
+                <LogOut className="w-4 h-4" />
+                <span className="hidden sm:inline">Keluar</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden sm:block text-blue-200 text-sm truncate max-w-[160px]">{profile?.full_name}</span>
-            <button
-              onClick={signOut}
-              className="flex items-center gap-2 bg-white/10 hover:bg-white/20 text-white text-sm font-medium px-3 py-2 rounded-xl transition-colors"
-            >
-              <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline">Keluar</span>
-            </button>
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 border-t border-white/10 overflow-x-auto">
+            <div className="flex gap-1 -mb-px">
+              {tabs.map((tab) => {
+                const isActive = isTabActive(tab.id);
+
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => handleTabChange(tab.id)}
+                    className={`flex items-center gap-2 px-3 sm:px-4 py-3 text-sm font-medium transition-colors border-b-2 whitespace-nowrap
+                      ${isActive
+                        ? 'text-white border-[#10b981]'
+                        : 'text-blue-300 border-transparent hover:text-white'
+                      }`}
+                  >
+                    <tab.icon className="w-4 h-4" />
+                    <span className="hidden sm:inline">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </header>
+      )}
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 border-t border-white/10 overflow-x-auto">
-          <div className="flex gap-1 -mb-px">
-            {tabs.map((tab) => {
-              const isActive = isTabActive(tab.id);
-
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => handleTabChange(tab.id)}
-                  className={`flex items-center gap-2 px-3 sm:px-4 py-3 text-sm font-medium transition-colors border-b-2 whitespace-nowrap
-                    ${isActive
-                      ? 'text-white border-[#10b981]'
-                      : 'text-blue-300 border-transparent hover:text-white'
-                    }`}
-                >
-                  <tab.icon className="w-4 h-4" />
-                  <span className="hidden sm:inline">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </header>
-
-      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-8">
+      <main
+        className={`flex-1 mx-auto w-full ${
+          isProjectorMode ? 'max-w-[1600px] px-4 sm:px-8 py-5' : 'max-w-7xl px-4 sm:px-6 py-8'
+        }`}
+      >
         <motion.div
           key={currentSubPath}
           initial={{ opacity: 0, y: 16 }}
