@@ -181,8 +181,39 @@ function parseDocxText(rawText: string, category: Category): { questions: Parsed
   return { questions, errors };
 }
 
-function looksLikeTiuContent(rawText: string): boolean {
-  return /\\frac|\\sqrt|\\times|\\div|berhitung cepat|silogisme|deret|numerik|eksponen|aljabar/i.test(rawText);
+function detectSuggestedCategory(rawText: string): Category | null {
+  // 1. Rumus LaTeX matematika -> indikasi kuat TIU
+  if (/\\(?:frac|sqrt|times|div|cdot|pm|leq|geq)\b/.test(rawText)) {
+    return 'TIU';
+  }
+
+  // 2. Prioritaskan tag [SUB_KATEGORI] agar tidak salah tebak dari kosakata umum (misal "Deretan")
+  const subRegex = /\[SUB_KATEGORI\]\s*([^\n]+)/gi;
+  const subCategories: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = subRegex.exec(rawText)) !== null) {
+    subCategories.push(match[1].trim());
+  }
+
+  if (subCategories.length > 0) {
+    const joinedSub = subCategories.join(' ');
+    if (/\b(?:berhitung|numerik|silogisme|deret|analogi|figural|analitis|perbandingan|aritmetika|aljabar|eksponen|pecahan|kecepatan|peluang|statistika)\b/i.test(joinedSub)) {
+      return 'TIU';
+    }
+    if (/\b(?:bahasa negara|bahasa indonesia|nasionalisme|integritas|bela negara|pilar negara|pancasila|uud|nkri|bhinneka|bhineka|sejarah|tata negara)\b/i.test(joinedSub)) {
+      return 'TWK';
+    }
+    if (/\b(?:pelayanan publik|jejaring kerja|sosial budaya|profesionalisme|anti\s*radikalisme|teknologi informasi|tik)\b/i.test(joinedSub)) {
+      return 'TKP';
+    }
+  }
+
+  // 3. Fallback pemeriksaan isi soal dengan batas kata & frasa spesifik TIU
+  if (/\b(?:berhitung cepat|silogisme|deret angka|deret bilangan|deret huruf|kemampuan numerik|eksponen|aljabar|aritmetika)\b/i.test(rawText)) {
+    return 'TIU';
+  }
+
+  return null;
 }
 
 function downloadTemplate(category: Category) {
@@ -310,11 +341,11 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
     if (fileRef.current) fileRef.current.value = '';
   }
 
-  const showTiuWarning =
-    allowedCategories.includes('TIU') &&
-    category !== 'TIU' &&
-    lastRawText.length > 0 &&
-    looksLikeTiuContent(lastRawText);
+  const suggestedCategory = lastRawText.length > 0 ? detectSuggestedCategory(lastRawText) : null;
+  const showCategoryWarning =
+    suggestedCategory !== null &&
+    allowedCategories.includes(suggestedCategory) &&
+    category !== suggestedCategory;
 
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-6">
@@ -387,21 +418,21 @@ export default function DocxImporter({ packageId, packageType, onImported }: Pro
         </button>
       </div>
 
-      {/* Peringatan pintar jika soal TIU/Matematika tapi kategori masih TWK/TKP */}
-      {showTiuWarning && (
+      {/* Peringatan pintar berbasis [SUB_KATEGORI] & simbol matematika */}
+      {showCategoryWarning && suggestedCategory && (
         <div className="mb-4 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs text-amber-800">
             <Sparkles className="w-4 h-4 text-amber-600 flex-shrink-0" />
             <span>
-              Terdeteksi rumus matematika / materi TIU, tetapi kategori saat ini masih <strong>{category}</strong>.
+              Terdeteksi materi <strong>{suggestedCategory}</strong>, tetapi kategori terpilih saat ini masih <strong>{category}</strong>.
             </span>
           </div>
           <button
             type="button"
-            onClick={() => handleCategoryChange('TIU')}
+            onClick={() => handleCategoryChange(suggestedCategory)}
             className="text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg transition-colors"
           >
-            Ubah ke TIU
+            Ubah ke {suggestedCategory}
           </button>
         </div>
       )}
