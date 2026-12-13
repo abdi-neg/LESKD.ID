@@ -81,6 +81,7 @@ type ChannelMessage =
   | { type: 'PROJECTOR_READY' }
   | { type: 'PROJECTOR_CLOSED' }
   | { type: 'HOST_PING' }
+  | { type: 'NAVIGATE_DELTA'; delta: 1 | -1 }
   | { type: 'SYNC_STATE'; payload: ProjectorSyncPayload };
 
 const extractLetter = (rawContent: any): string => {
@@ -133,10 +134,13 @@ export default function ClassReviewMode() {
   const projectorWindowRef = useRef<Window | null>(null);
   const hostChannelRef = useRef<BroadcastChannel | null>(null);
   const latestPayloadRef = useRef<ProjectorSyncPayload | null>(null);
+  const totalQuestionsRef = useRef<number>(0);
 
   // === STATE PROJECTOR (LAYAR LCD) ===
   const [projectorPayload, setProjectorPayload] = useState<ProjectorSyncPayload | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const projectorChannelRef = useRef<BroadcastChannel | null>(null);
+  const hasSyncedRef = useRef<boolean>(false);
 
   // State kendali buka-tutup dan mode Hybrid Whiteboard
   const [isWhiteboardOpen, setIsWhiteboardOpen] = useState(false);
@@ -203,7 +207,16 @@ export default function ClassReviewMode() {
     setCurrentIndex(0);
   }, [selectedDate]);
 
-  // Pintasan keyboard huruf "W" untuk buka-tutup Whiteboard cepat saat mengajar
+  // Kirim perintah pindah soal dari jendela LCD ke jendela Laptop
+  const sendProjectorNavigate = useCallback((delta: 1 | -1) => {
+    if (!projectorChannelRef.current) return;
+    projectorChannelRef.current.postMessage({
+      type: 'NAVIGATE_DELTA',
+      delta,
+    } satisfies ChannelMessage);
+  }, []);
+
+  // Pintasan keyboard: "W" untuk Whiteboard, Panah Kiri/Kanan untuk pindah soal di Laptop & LCD
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
@@ -213,13 +226,28 @@ export default function ClassReviewMode() {
           return;
         }
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'w') {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const lowerKey = e.key.toLowerCase();
+      if (lowerKey === 'w') {
         setIsWhiteboardOpen((prev) => !prev);
+      } else if (e.key === 'ArrowRight') {
+        if (isProjectorMode) {
+          sendProjectorNavigate(1);
+        } else {
+          setCurrentIndex((prev) => Math.min(Math.max(0, totalQuestionsRef.current - 1), prev + 1));
+        }
+      } else if (e.key === 'ArrowLeft') {
+        if (isProjectorMode) {
+          sendProjectorNavigate(-1);
+        } else {
+          setCurrentIndex((prev) => Math.max(0, prev - 1));
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [isProjectorMode, sendProjectorNavigate]);
 
   // Pantau status fullscreen di mode Proyektor
   useEffect(() => {
@@ -347,6 +375,10 @@ export default function ClassReviewMode() {
     return finalStats;
   }, [rawData, selectedDate, isProjectorMode]);
 
+  useEffect(() => {
+    totalQuestionsRef.current = questionsStats.length;
+  }, [questionsStats.length]);
+
   // Susun payload ANONIM (tanpa 1 pun nama siswa) untuk dikirim ke layar LCD
   const currentProjectorPayload = useMemo<ProjectorSyncPayload | null>(() => {
     if (isProjectorMode) return null;
@@ -413,6 +445,10 @@ export default function ClassReviewMode() {
         }
       } else if (msg.type === 'PROJECTOR_CLOSED') {
         setProjectorConnected(false);
+      } else if (msg.type === 'NAVIGATE_DELTA') {
+        setProjectorConnected(true);
+        const maxIdx = Math.max(0, totalQuestionsRef.current - 1);
+        setCurrentIndex((prev) => Math.max(0, Math.min(maxIdx, prev + msg.delta)));
       }
     };
 
@@ -438,7 +474,9 @@ export default function ClassReviewMode() {
   useEffect(() => {
     if (!isProjectorMode || typeof BroadcastChannel === 'undefined') return;
 
+    hasSyncedRef.current = false;
     const channel = new BroadcastChannel(channelName);
+    projectorChannelRef.current = channel;
 
     const requestSync = () => {
       channel.postMessage({ type: 'PROJECTOR_READY' } satisfies ChannelMessage);
@@ -449,6 +487,7 @@ export default function ClassReviewMode() {
       if (!msg) return;
 
       if (msg.type === 'SYNC_STATE') {
+        hasSyncedRef.current = true;
         setProjectorPayload(msg.payload);
       } else if (msg.type === 'HOST_PING') {
         requestSync();
@@ -457,6 +496,10 @@ export default function ClassReviewMode() {
 
     requestSync();
     const retryTimer = setInterval(() => {
+      if (hasSyncedRef.current) {
+        clearInterval(retryTimer);
+        return;
+      }
       requestSync();
     }, 2000);
 
@@ -470,10 +513,10 @@ export default function ClassReviewMode() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       channel.postMessage({ type: 'PROJECTOR_CLOSED' } satisfies ChannelMessage);
       channel.close();
+      projectorChannelRef.current = null;
     };
   }, [isProjectorMode, channelName]);
 
-  // Tutup retry otomatis di proyektor secara halus — payload tetap diperbarui setiap Host mengirim SYNC_STATE
   const handleOpenProjectorWindow = () => {
     setPopupWarning(false);
 
@@ -539,6 +582,8 @@ export default function ClassReviewMode() {
 
     const isTKP = q.category === 'TKP';
     const scaleFactor = fontScale / 100;
+    const isFirstQuestion = lcdIndex <= 0;
+    const isLastQuestion = lcdIndex >= lcdTotal - 1;
 
     return (
       <>
@@ -547,14 +592,11 @@ export default function ClassReviewMode() {
             isBoardSplit ? 'md:pr-[47%] lg:pr-[45%]' : ''
           }`}
         >
-          {/* HEADER BERSIH PROYEKTOR */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-5 py-3.5 rounded-3xl shadow-sm border border-gray-100">
-            <div className="flex items-center gap-3 flex-wrap">
+          {/* HEADER BERSIH PROYEKTOR (STICKY + TOMBOL NAVIGASI PREV / NEXT) */}
+          <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-3 bg-white/95 backdrop-blur px-5 py-3 rounded-3xl shadow-sm border border-gray-100">
+            <div className="flex items-center gap-2.5 flex-wrap">
               <span className="text-[#1e3a8a] font-black text-lg tracking-tight">LESKD.ID</span>
               <span className="h-5 w-px bg-gray-200 hidden sm:inline-block" />
-              <span className="bg-[#1e3a8a] text-white px-4 py-1.5 rounded-2xl text-sm font-extrabold">
-                Soal {lcdIndex + 1} / {lcdTotal}
-              </span>
               <span className="bg-[#1e3a8a]/10 text-[#1e3a8a] px-3 py-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wider">
                 {q.category ? q.category : 'Umum'}
               </span>
@@ -570,7 +612,36 @@ export default function ClassReviewMode() {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Kontrol Pindah Soal Langsung di Layar LCD (Sinkron dengan Laptop) */}
+              <div className="flex items-center gap-1.5 bg-gray-50 p-1 rounded-2xl border border-gray-200/80">
+                <button
+                  type="button"
+                  onClick={() => sendProjectorNavigate(-1)}
+                  disabled={isFirstQuestion}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-gray-100 text-[#1e3a8a] text-xs font-bold border border-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Soal Sebelumnya (Panah Kiri)"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span className="hidden md:inline">Prev</span>
+                </button>
+
+                <span className="px-2.5 text-xs sm:text-sm font-extrabold text-[#1e3a8a] min-w-[78px] text-center">
+                  {lcdIndex + 1} / {lcdTotal}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => sendProjectorNavigate(1)}
+                  disabled={isLastQuestion}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1e3a8a] hover:bg-[#1e40af] text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Soal Selanjutnya (Panah Kanan)"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setIsWhiteboardOpen((prev) => !prev)}
@@ -582,8 +653,9 @@ export default function ClassReviewMode() {
                 title="Coret langsung di LCD (Pintasan: W)"
               >
                 <PenTool className="w-3.5 h-3.5" />
-                <span>{isWhiteboardOpen ? 'Tutup Coretan' : 'Coret'}</span>
+                <span className="hidden sm:inline">{isWhiteboardOpen ? 'Tutup Coretan' : 'Coret'}</span>
               </button>
+
               <button
                 type="button"
                 onClick={toggleFullscreen}
@@ -591,7 +663,7 @@ export default function ClassReviewMode() {
                 title="Layar Penuh (atau tekan F11)"
               >
                 {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{isFullscreen ? 'Keluar Penuh' : 'Layar Penuh'}</span>
+                <span className="hidden md:inline">{isFullscreen ? 'Keluar Penuh' : 'Layar Penuh'}</span>
               </button>
             </div>
           </div>
