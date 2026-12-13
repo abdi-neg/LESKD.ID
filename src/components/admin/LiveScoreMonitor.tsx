@@ -19,6 +19,8 @@ import {
   Eye,
   EyeOff,
   XCircle,
+  Layers,
+  X,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { ExamResult } from '../../types';
@@ -46,7 +48,7 @@ const PKG_LABELS: Record<string, string> = {
 };
 
 const FILTER_OPTIONS: { value: string; label: string }[] = [
-  { value: 'ALL', label: 'Semua Paket Ujian' },
+  { value: 'ALL', label: 'Semua Kategori Paket' },
   { value: 'FULL', label: 'Full CAT (110 Soal)' },
   { value: 'MINI_TWK', label: 'Mini TWK' },
   { value: 'MINI_TIU', label: 'Mini TIU' },
@@ -62,7 +64,37 @@ const MIN_VISIBILITY_RESYNC_MS = 10000;
 const FULL_EXPIRE_SECONDS = 180 * 60;    // 3 jam untuk Full CAT (durasi 100m + margin aman)
 const DEFAULT_EXPIRE_SECONDS = 120 * 60; // 2 jam untuk Mini TO & Drilling Sub-Kategori
 
-type ResultWithName = ExamResult & { participant_name: string };
+type ResultWithName = ExamResult & {
+  participant_name: string;
+  package_id?: string | null;
+};
+
+interface PackageOptionItem {
+  key: string;
+  label: string;
+  pkgType: string;
+  count: number;
+}
+
+function normalizePackageType(raw: unknown): string {
+  const norm = String(raw ?? 'FULL').toUpperCase().trim();
+  if (norm === 'TIU') return 'MINI_TIU';
+  if (norm === 'TWK') return 'MINI_TWK';
+  if (norm === 'TKP') return 'MINI_TKP';
+  return norm || 'FULL';
+}
+
+function getPackageDisplayName(r: ResultWithName): string {
+  const cleanName = String(r.package_name ?? '').trim();
+  if (cleanName) return cleanName;
+  const normType = normalizePackageType(r.package_type);
+  return PKG_LABELS[normType] ?? 'Paket Umum';
+}
+
+function getPackageGroupKey(r: ResultWithName): string {
+  if (r.package_id) return `id:${r.package_id}`;
+  return `name:${getPackageDisplayName(r).toLowerCase()}`;
+}
 
 function formatDuration(seconds: number) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0m 0s';
@@ -99,7 +131,7 @@ function getElapsedSeconds(r: ResultWithName, nowMs: number): number {
 
 function isExpiredSession(r: ResultWithName, nowMs: number): boolean {
   if (!isOngoingStatus(r.status)) return false;
-  const normType = String(r.package_type ?? 'FULL').toUpperCase().trim();
+  const normType = normalizePackageType(r.package_type);
   const limitSec = normType === 'FULL' ? FULL_EXPIRE_SECONDS : DEFAULT_EXPIRE_SECONDS;
   return getElapsedSeconds(r, nowMs) > limitSec;
 }
@@ -128,8 +160,13 @@ export default function LiveScoreMonitor() {
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
+  // Filter Tingkat 1: Kategori / Jenis Paket (FULL, MINI_TWK, MINI_TIU, MINI_TKP, TO_SUBKATEGORI)
   const [filter, setFilter] = useState<string>('ALL');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+
+  // Filter Tingkat 2: Nama Paket Soal Spesifik (berdasarkan package_id / package_name)
+  const [selectedPackage, setSelectedPackage] = useState<string>('ALL');
+  const [isPackageDropdownOpen, setIsPackageDropdownOpen] = useState(false);
 
   const [nowTick, setNowTick] = useState<number>(Date.now());
 
@@ -149,7 +186,7 @@ export default function LiveScoreMonitor() {
       let query = supabase
         .from('exam_results')
         .select(
-          'id, participant_id, user_name, package_type, package_name, score_tiu, score_twk, score_tkp, total_score, passed, status, started_at, completed_at, duration_seconds'
+          'id, participant_id, user_name, package_id, package_type, package_name, score_tiu, score_twk, score_tkp, total_score, passed, status, started_at, completed_at, duration_seconds'
         )
         .order('started_at', { ascending: false });
 
@@ -270,19 +307,75 @@ export default function LiveScoreMonitor() {
     return () => clearInterval(tickTimer);
   }, [hasOngoingSessions]);
 
-  // Daftar sesi kedaluwarsa sesuai filter jenis paket (agar Admin bisa lihat & bersihkan 1 klik)
+  // Daftar pilihan paket soal spesifik yang tersedia pada tanggal & kategori paket aktif
+  const packageOptions = useMemo<PackageOptionItem[]>(() => {
+    const map = new Map<string, PackageOptionItem>();
+
+    results.forEach((r) => {
+      const normPkgType = normalizePackageType(r.package_type);
+      if (filter !== 'ALL' && normPkgType !== filter) return;
+
+      const isOngoing = isOngoingStatus(r.status);
+      const expired = isExpiredSession(r, nowTick);
+      if (expired && !showExpired) return;
+      const isActiveOngoing = isOngoing && !expired;
+
+      const rawDate = r.started_at ? r.started_at : (r as any).created_at;
+      const examDate = rawDate ? new Date(rawDate).toLocaleDateString('en-CA') : '';
+      const matchesDate = selectedDate
+        ? examDate === selectedDate ||
+          (isActiveOngoing && selectedDate === todayStr) ||
+          (expired && showExpired && selectedDate === todayStr)
+        : true;
+      if (!matchesDate) return;
+
+      const key = getPackageGroupKey(r);
+      const label = getPackageDisplayName(r);
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (r.package_name && r.package_name.trim()) {
+          existing.label = r.package_name.trim();
+        }
+      } else {
+        map.set(key, { key, label, pkgType: normPkgType, count: 1 });
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'id'));
+  }, [results, filter, selectedDate, todayStr, nowTick, showExpired]);
+
+  // Reset otomatis filter nama paket jika kategori/tanggal berubah dan paket lama tidak ada di daftar baru
+  useEffect(() => {
+    if (selectedPackage === 'ALL') return;
+    const stillExists = packageOptions.some((opt) => opt.key === selectedPackage);
+    if (!stillExists) {
+      setSelectedPackage('ALL');
+    }
+  }, [packageOptions, selectedPackage]);
+
+  const activePackageOption = useMemo(
+    () => packageOptions.find((opt) => opt.key === selectedPackage) ?? null,
+    [packageOptions, selectedPackage]
+  );
+
+  // Daftar sesi kedaluwarsa sesuai filter jenis paket & nama paket
   const expiredSessions = useMemo(() => {
     return results.filter((r) => {
-      const normPkgType = String(r.package_type ?? '').toUpperCase().trim();
-      const matchesPackage = filter === 'ALL' ? true : normPkgType === filter;
-      return matchesPackage && isExpiredSession(r, nowTick);
+      const normPkgType = normalizePackageType(r.package_type);
+      const matchesCategory = filter === 'ALL' ? true : normPkgType === filter;
+      const matchesSpecificPkg =
+        selectedPackage === 'ALL' ? true : getPackageGroupKey(r) === selectedPackage;
+      return matchesCategory && matchesSpecificPkg && isExpiredSession(r, nowTick);
     });
-  }, [results, filter, nowTick]);
+  }, [results, filter, selectedPackage, nowTick]);
 
   const filteredResults = useMemo(() => {
     return results.filter((r) => {
-      const normPkgType = String(r.package_type ?? '').toUpperCase().trim();
-      const matchesPackage = filter === 'ALL' ? true : normPkgType === filter;
+      const normPkgType = normalizePackageType(r.package_type);
+      const matchesCategory = filter === 'ALL' ? true : normPkgType === filter;
+      const matchesSpecificPkg =
+        selectedPackage === 'ALL' ? true : getPackageGroupKey(r) === selectedPackage;
 
       const isOngoing = isOngoingStatus(r.status);
       const isSubmitted = isCompletedStatus(r.status);
@@ -319,9 +412,9 @@ export default function LiveScoreMonitor() {
         ? Boolean(r.participant_name?.toLowerCase().includes(searchQuery.toLowerCase()))
         : true;
 
-      return matchesPackage && matchesDate && matchesStatus && matchesSearch;
+      return matchesCategory && matchesSpecificPkg && matchesDate && matchesStatus && matchesSearch;
     });
-  }, [results, filter, nowTick, showExpired, statusFilter, selectedDate, todayStr, searchQuery]);
+  }, [results, filter, selectedPackage, nowTick, showExpired, statusFilter, selectedDate, todayStr, searchQuery]);
 
   // Bersihkan 1 sesi in_progress (pengaman ganda: hanya boleh hapus status 'in_progress')
   const handleCloseSingleSession = async (row: ResultWithName) => {
@@ -387,11 +480,14 @@ export default function LiveScoreMonitor() {
       return;
     }
 
-    const activeLabel = PKG_LABELS[filter] ?? filter;
+    const activeLabel = activePackageOption
+      ? activePackageOption.label
+      : (PKG_LABELS[filter] ?? filter);
+
     const confirmMsg =
-      filter === 'ALL'
+      filter === 'ALL' && selectedPackage === 'ALL'
         ? `PERINGATAN BAHAYA: Anda akan menghapus PERMANEN ${idsToDelete.length} data yang tampil di layar (termasuk yang sudah Submit)! Jika hanya ingin membuang sesi menggantung, gunakan tombol "Bersihkan Sesi Terputus". Tetap lanjutkan?`
-        : `PERINGATAN: Anda akan menghapus PERMANEN ${idsToDelete.length} data paket ${activeLabel} yang tampil di layar. Lanjutkan?`;
+        : `PERINGATAN: Anda akan menghapus PERMANEN ${idsToDelete.length} data untuk "${activeLabel}" yang tampil di layar. Lanjutkan?`;
 
     if (!window.confirm(confirmMsg)) return;
 
@@ -437,9 +533,11 @@ export default function LiveScoreMonitor() {
 
   const totalSesiHariIni = useMemo(() => {
     return results.filter((r) => {
-      const normPkgType = String(r.package_type ?? '').toUpperCase().trim();
-      const matchesPackage = filter === 'ALL' ? true : normPkgType === filter;
-      if (!matchesPackage) return false;
+      const normPkgType = normalizePackageType(r.package_type);
+      const matchesCategory = filter === 'ALL' ? true : normPkgType === filter;
+      const matchesSpecificPkg =
+        selectedPackage === 'ALL' ? true : getPackageGroupKey(r) === selectedPackage;
+      if (!matchesCategory || !matchesSpecificPkg) return false;
 
       const rawDate = r.started_at ? r.started_at : (r as any).created_at;
       const examDate = rawDate ? new Date(rawDate).toLocaleDateString('en-CA') : '';
@@ -453,7 +551,7 @@ export default function LiveScoreMonitor() {
           (expired && showExpired && selectedDate === todayStr)
         : true;
     });
-  }, [results, filter, nowTick, showExpired, selectedDate, todayStr]);
+  }, [results, filter, selectedPackage, nowTick, showExpired, selectedDate, todayStr]);
 
   const ongoingHariIniCount = totalSesiHariIni.filter(
     (r) => isOngoingStatus(r.status) && !isExpiredSession(r, nowTick)
@@ -475,7 +573,7 @@ export default function LiveScoreMonitor() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
-          {/* Dropdown Filter Paket */}
+          {/* Dropdown Filter Tingkat 1: Kategori / Jenis Paket */}
           <div className="relative flex-grow lg:flex-grow-0 z-20">
             <button
               onClick={() => setIsFilterOpen(!isFilterOpen)}
@@ -609,30 +707,144 @@ export default function LiveScoreMonitor() {
 
       {/* CONTROL BOARD FILTER ADVANCED */}
       <div className="bg-slate-900/50 p-4 rounded-2xl border border-slate-900/80 space-y-4">
-        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
 
-          {/* Kalender Pemilih Tanggal */}
-          <div className="flex items-center gap-2 border border-slate-800 rounded-xl px-3 py-2 bg-slate-950 text-xs font-bold">
-            <Calendar className="w-4 h-4 text-slate-400 flex-shrink-0" />
-            <span className="text-slate-400">Tanggal:</span>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="bg-transparent text-slate-200 outline-none cursor-pointer focus:text-indigo-400 font-mono"
-            />
+          {/* 1. Kalender Pemilih Tanggal */}
+          <div className="md:col-span-4 flex items-center justify-between gap-2 border border-slate-800 rounded-xl px-3 py-2 bg-slate-950 text-xs font-bold">
+            <div className="flex items-center gap-2 min-w-0">
+              <Calendar className="w-4 h-4 text-slate-400 flex-shrink-0" />
+              <span className="text-slate-400 flex-shrink-0">Tanggal:</span>
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="bg-transparent text-slate-200 outline-none cursor-pointer focus:text-indigo-400 font-mono min-w-0"
+              />
+            </div>
             {selectedDate && (
               <button
                 onClick={() => setSelectedDate('')}
-                className="text-[10px] text-rose-400 font-black tracking-wider uppercase bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/10 hover:bg-rose-500 hover:text-white ml-2"
+                className="text-[10px] text-rose-400 font-black tracking-wider uppercase bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/10 hover:bg-rose-500 hover:text-white flex-shrink-0"
               >
-                Semua Hari
+                Semua
               </button>
             )}
           </div>
 
-          {/* Kotak Pencarian Nama */}
-          <div className="relative flex-1 max-w-md">
+          {/* 2. Dropdown Filter Tingkat 2: Nama Paket Soal Spesifik (Anti-Tertimpa) */}
+          <div className="md:col-span-4 relative z-10">
+            <button
+              type="button"
+              onClick={() => setIsPackageDropdownOpen((prev) => !prev)}
+              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-bold border transition-all ${
+                selectedPackage !== 'ALL'
+                  ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Layers className={`w-4 h-4 flex-shrink-0 ${selectedPackage !== 'ALL' ? 'text-indigo-400' : 'text-slate-400'}`} />
+                <span className="truncate">
+                  {activePackageOption
+                    ? `${activePackageOption.label} (${activePackageOption.count})`
+                    : `Semua Paket Soal (${packageOptions.length})`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                {selectedPackage !== 'ALL' && (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedPackage('ALL');
+                      setIsPackageDropdownOpen(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.stopPropagation();
+                        setSelectedPackage('ALL');
+                        setIsPackageDropdownOpen(false);
+                      }
+                    }}
+                    title="Tampilkan semua paket"
+                    className="p-0.5 rounded hover:bg-indigo-500/30 text-indigo-300"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </span>
+                )}
+                <ChevronDown className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isPackageDropdownOpen ? 'rotate-180' : ''}`} />
+              </div>
+            </button>
+
+            <AnimatePresence>
+              {isPackageDropdownOpen && (
+                <>
+                  <div className="fixed inset-0 z-10 cursor-default" onClick={() => setIsPackageDropdownOpen(false)} />
+                  <motion.div
+                    initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute left-0 right-0 top-full mt-2 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden z-20 max-h-72 overflow-y-auto"
+                  >
+                    <div className="py-1 flex flex-col">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPackage('ALL');
+                          setIsPackageDropdownOpen(false);
+                        }}
+                        className={`text-left px-3.5 py-2.5 text-xs font-bold transition-colors flex items-center justify-between border-b border-slate-800 ${
+                          selectedPackage === 'ALL'
+                            ? 'bg-indigo-500/15 text-indigo-300'
+                            : 'text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>Semua Paket Soal ({packageOptions.length} paket)</span>
+                        {selectedPackage === 'ALL' && <CheckCircle className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />}
+                      </button>
+
+                      {packageOptions.length === 0 ? (
+                        <div className="px-3.5 py-4 text-xs text-slate-500 text-center">
+                          Belum ada paket pada filter tanggal/kategori ini
+                        </div>
+                      ) : (
+                        packageOptions.map((pkgOpt) => (
+                          <button
+                            key={pkgOpt.key}
+                            type="button"
+                            onClick={() => {
+                              setSelectedPackage(pkgOpt.key);
+                              setIsPackageDropdownOpen(false);
+                            }}
+                            className={`text-left px-3.5 py-2.5 text-xs font-semibold transition-colors flex items-center justify-between gap-2 ${
+                              selectedPackage === pkgOpt.key
+                                ? 'bg-indigo-500/15 text-indigo-300'
+                                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate font-bold">{pkgOpt.label}</p>
+                              <p className="text-[10px] text-slate-400">
+                                {PKG_LABELS[pkgOpt.pkgType] ?? pkgOpt.pkgType} • {pkgOpt.count} peserta
+                              </p>
+                            </div>
+                            {selectedPackage === pkgOpt.key && (
+                              <CheckCircle className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
+                            )}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </motion.div>
+                </>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* 3. Kotak Pencarian Nama */}
+          <div className="md:col-span-4 relative">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
             <input
               type="text"
@@ -645,27 +857,43 @@ export default function LiveScoreMonitor() {
         </div>
 
         {/* Tab Switcher Filter Status Sesi */}
-        <div className="flex flex-wrap gap-2 text-xs font-bold border-t border-slate-900 pt-3">
-          {[
-            { id: 'ALL', label: 'Semua Kontestan', count: totalSesiHariIni.length },
-            { id: 'ONGOING', label: 'Sedang Berjuang', count: ongoingHariIniCount },
-            { id: 'SUBMITTED', label: 'Selesai Sesi', count: submittedHariIniCount }
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setStatusFilter(tab.id)}
-              className={`px-3 py-2 rounded-xl transition-all border flex items-center gap-2 ${
-                statusFilter === tab.id
-                  ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-600/10'
-                  : 'bg-slate-950 border-slate-900 text-slate-400 hover:bg-slate-900'
-              }`}
-            >
-              {tab.label}
-              <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${statusFilter === tab.id ? 'bg-white/20 text-white' : 'bg-slate-900 text-slate-500'}`}>
-                {tab.count}
-              </span>
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold border-t border-slate-900 pt-3">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'ALL', label: 'Semua Kontestan', count: totalSesiHariIni.length },
+              { id: 'ONGOING', label: 'Sedang Berjuang', count: ongoingHariIniCount },
+              { id: 'SUBMITTED', label: 'Selesai Sesi', count: submittedHariIniCount }
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setStatusFilter(tab.id)}
+                className={`px-3 py-2 rounded-xl transition-all border flex items-center gap-2 ${
+                  statusFilter === tab.id
+                    ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-600/10'
+                    : 'bg-slate-950 border-slate-900 text-slate-400 hover:bg-slate-900'
+                }`}
+              >
+                {tab.label}
+                <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${statusFilter === tab.id ? 'bg-white/20 text-white' : 'bg-slate-900 text-slate-500'}`}>
+                  {tab.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {activePackageOption && (
+            <div className="inline-flex items-center gap-2 bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 px-3 py-1.5 rounded-xl text-[11px]">
+              <Layers className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Fokus Paket: <strong className="text-white">{activePackageOption.label}</strong></span>
+              <button
+                type="button"
+                onClick={() => setSelectedPackage('ALL')}
+                className="text-indigo-300 hover:text-white underline ml-1"
+              >
+                Reset
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -695,7 +923,7 @@ export default function LiveScoreMonitor() {
               <tr className="bg-slate-900/90 text-slate-400 text-xs uppercase tracking-wider font-bold border-b border-slate-800">
                 <th className="px-5 py-3.5 text-center w-20">Rank</th>
                 <th className="px-5 py-3.5">Nama Kontestan</th>
-                <th className="px-5 py-3.5">Jenis Paket</th>
+                <th className="px-5 py-3.5">Kategori & Nama Paket</th>
                 <th className="px-5 py-3.5 text-center bg-rose-950/20 text-rose-400 w-20">TKP</th>
                 <th className="px-5 py-3.5 text-center bg-blue-950/20 text-blue-400 w-20">TIU</th>
                 <th className="px-5 py-3.5 text-center bg-emerald-950/20 text-emerald-400 w-20">TWK</th>
@@ -717,9 +945,10 @@ export default function LiveScoreMonitor() {
 
                   const isCompleted = isCompletedStatus(r.status);
                   const expired = isExpiredSession(r, nowTick);
-                  const normPkgType = String(r.package_type ?? 'FULL').toUpperCase().trim();
+                  const normPkgType = normalizePackageType(r.package_type);
                   const isDrillingPkg = normPkgType === 'TO_SUBKATEGORI';
                   const displaySeconds = getElapsedSeconds(r, nowTick);
+                  const pkgTitle = String(r.package_name ?? '').trim();
 
                   return (
                     <motion.tr
@@ -750,11 +979,11 @@ export default function LiveScoreMonitor() {
                       <td className="px-5 py-3.5">
                         <div className="flex flex-col items-start gap-1">
                           <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md whitespace-nowrap ${PKG_COLORS[normPkgType] ?? 'bg-slate-800 text-slate-400'}`}>
-                            {PKG_LABELS[normPkgType] ?? r.package_name}
+                            {PKG_LABELS[normPkgType] ?? normPkgType}
                           </span>
-                          {isDrillingPkg && r.package_name && (
-                            <span className="text-[10px] text-slate-400 truncate max-w-[170px]">
-                              {r.package_name}
+                          {pkgTitle && (
+                            <span className="text-[11px] text-slate-400 truncate max-w-[200px]" title={pkgTitle}>
+                              {pkgTitle}
                             </span>
                           )}
                         </div>
@@ -857,7 +1086,7 @@ export default function LiveScoreMonitor() {
                 Tidak ada aktivitas pengerjaan ujian cocok
               </p>
               <p className="text-slate-500 text-xs mt-1">
-                Silakan ubah filter tanggal atau status untuk meninjau rekaman kompetensi lainnya
+                Silakan ubah filter tanggal, paket soal, atau status untuk meninjau rekaman lainnya
               </p>
             </div>
           )}
