@@ -111,6 +111,33 @@ const parseSnapshot = (rawSnap: any) => {
   return snap;
 };
 
+// Deteksi otomatis opsi bergambar (baik yang tersimpan di option_a..e maupun option_a_image..e_image)
+const resolveOptionContent = (q: any, opt: 'a' | 'b' | 'c' | 'd' | 'e') => {
+  const rawText = typeof q?.[`option_${opt}`] === 'string' ? q[`option_${opt}`].trim() : '';
+  const explicitImg = typeof q?.[`option_${opt}_image`] === 'string' ? q[`option_${opt}_image`].trim() : '';
+
+  const isRawUrl = /^https?:\/\/\S+$/i.test(rawText);
+  const isImageExt = /\.(png|jpe?g|gif|webp|svg|bmp|avif)(\?.*)?$/i.test(rawText);
+  const isSupabasePublicFile = rawText.includes('/storage/v1/object/public/');
+  const isDataImage = /^data:image\//i.test(rawText);
+
+  const textIsImage =
+    isDataImage ||
+    (isRawUrl && (q?.option_type === 'image' || isImageExt || isSupabasePublicFile));
+
+  if (textIsImage) {
+    return {
+      text: '',
+      imageUrl: explicitImg || rawText,
+    };
+  }
+
+  return {
+    text: rawText,
+    imageUrl: explicitImg || null,
+  };
+};
+
 export default function ClassReviewMode() {
   const { packageId } = useParams<{ packageId: string }>();
   const navigate = useNavigate();
@@ -689,8 +716,7 @@ export default function ClassReviewMode() {
 
                 <div className="space-y-3">
                   {(['a', 'b', 'c', 'd', 'e'] as const).map((opt) => {
-                    const text = q[`option_${opt}`];
-                    const optImg = q[`option_${opt}_image`];
+                    const { text, imageUrl: optImg } = resolveOptionContent(q, opt);
                     if (!text && !optImg) return null;
 
                     let tkpPoints = 0;
@@ -733,11 +759,11 @@ export default function ClassReviewMode() {
                         key={opt}
                         className={`p-4 rounded-2xl border transition-all flex justify-between items-center gap-4 ${optionStyle}`}
                       >
-                        <div className="flex gap-4 flex-1 items-start">
+                        <div className={`flex gap-4 flex-1 ${text ? 'items-start' : 'items-center'}`}>
                           <div className={`w-10 h-10 flex-shrink-0 flex items-center justify-center rounded-xl font-extrabold text-base ${circleStyle}`}>
                             {opt.toUpperCase()}
                           </div>
-                          <div className="flex-1 space-y-2 pt-1">
+                          <div className={`flex-1 space-y-2 ${text ? 'pt-1' : ''}`}>
                             {text && (
                               <div
                                 className={textStyle}
@@ -750,7 +776,8 @@ export default function ClassReviewMode() {
                               <img
                                 src={optImg}
                                 alt={`Opsi ${opt.toUpperCase()}`}
-                                className="max-h-36 object-contain rounded-xl border border-gray-100"
+                                loading="lazy"
+                                className="max-h-44 object-contain rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm"
                               />
                             )}
                           </div>
@@ -1180,9 +1207,7 @@ export default function ClassReviewMode() {
 
               <div className="space-y-3">
                 {(['a', 'b', 'c', 'd', 'e'] as const).map((opt) => {
-                  const optKey = `option_${opt}`;
-                  const text = q[optKey];
-                  const optImg = q[`option_${opt}_image`];
+                  const { text, imageUrl: optImg } = resolveOptionContent(q, opt);
                   if (!text && !optImg) return null;
 
                   let isCorrect = false;
@@ -1222,17 +1247,18 @@ export default function ClassReviewMode() {
 
                   return (
                     <div key={opt} className={`p-4 rounded-2xl border transition-all flex justify-between items-center ${optionStyle}`}>
-                      <div className="flex gap-4 flex-1 items-start">
+                      <div className={`flex gap-4 flex-1 ${text ? 'items-start' : 'items-center'}`}>
                         <div className={`w-9 h-9 flex-shrink-0 flex items-center justify-center rounded-xl font-extrabold text-sm ${circleStyle}`}>
                           {opt.toUpperCase()}
                         </div>
-                        <div className={`flex-1 pt-1.5 space-y-2 ${textStyle}`}>
+                        <div className={`flex-1 space-y-2 ${text ? 'pt-1.5' : ''} ${textStyle}`}>
                           {text && <MathText text={text} />}
                           {optImg && (
                             <img
                               src={optImg}
                               alt={`Opsi ${opt.toUpperCase()}`}
-                              className="max-h-32 object-contain rounded-xl border border-gray-100"
+                              loading="lazy"
+                              className="max-h-36 object-contain rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm"
                             />
                           )}
                         </div>
