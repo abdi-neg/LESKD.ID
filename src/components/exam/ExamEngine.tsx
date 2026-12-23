@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, ChevronRight, Flag, Send, Menu, X, AlertCircle, ShieldAlert, CheckCircle2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Flag, Send, Menu, X, AlertCircle, ShieldAlert, CheckCircle2, ZoomIn } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { AnswerOption } from '../../types';
 import ExamTimer from './ExamTimer';
@@ -10,12 +10,24 @@ import MathText from '../common/MathText';
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
 const MAX_VIOLATIONS = 3;
 
+function isOptionImageUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (/^data:image\//i.test(trimmed)) return true;
+  if (!/^https?:\/\/\S+$/i.test(trimmed)) return false;
+  return (
+    trimmed.includes('/storage/v1/object/public/') ||
+    /\.(png|jpe?g|gif|webp|svg|bmp|avif)(\?.*)?$/i.test(trimmed)
+  );
+}
+
 export function ExamEngine() {
   const { state, dispatch, submitExamSession } = useApp();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [showCheatModal, setShowCheatModal] = useState(false);
   const [violationCount, setViolationCount] = useState(0);
+  const [zoomImage, setZoomImage] = useState<{ url: string; label: string } | null>(null);
   const violationsRef = useRef(0);
 
   const session = state.examSession;
@@ -63,6 +75,20 @@ export function ExamEngine() {
     submitExamSession(diagnosticBreakdown);
     setConfirmSubmit(false);
   }, [session, submitExamSession]);
+
+  // Tutup modal zoom otomatis jika berpindah nomor soal atau menekan Escape
+  useEffect(() => {
+    setZoomImage(null);
+  }, [session?.currentQuestionIndex]);
+
+  useEffect(() => {
+    if (!zoomImage) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomImage(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [zoomImage]);
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -213,16 +239,38 @@ export function ExamEngine() {
               </button>
             </div>
 
-            {/* AREA UTAMA TEKS SOAL */}
-            <div className="bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-gray-100 space-y-6">
-              {currentQuestion.image_url && (
-                <div className="rounded-xl overflow-hidden bg-gray-50 border max-w-full flex justify-center p-4">
-                  <img src={currentQuestion.image_url} alt="Ilustrasi Soal" className="max-h-64 object-contain" />
-                </div>
-              )}
-              <div className="text-gray-800 text-[16px] leading-relaxed whitespace-pre-wrap font-medium overflow-x-auto">
+            {/* AREA UTAMA TEKS SOAL & GAMBAR (TEKS DI ATAS GAMBAR + TAP-TO-ZOOM) */}
+            <div className="bg-white p-5 sm:p-6 md:p-8 rounded-2xl shadow-sm border border-gray-100 space-y-5">
+              <div className="text-gray-800 text-[15px] sm:text-[16px] leading-relaxed whitespace-pre-wrap font-medium overflow-x-auto">
                 <MathText text={currentQuestion.question_text} />
               </div>
+
+              {currentQuestion.image_url && (
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoomImage({
+                        url: currentQuestion.image_url!,
+                        label: `Gambar Soal No. ${currentQuestionIndex + 1}`,
+                      })
+                    }
+                    className="group relative w-full rounded-2xl overflow-hidden bg-white border border-gray-200 hover:border-indigo-300 flex justify-center p-2.5 sm:p-4 transition-colors cursor-zoom-in"
+                    title="Ketuk gambar untuk memperbesar"
+                  >
+                    <img
+                      src={currentQuestion.image_url}
+                      alt={`Ilustrasi Soal ${currentQuestionIndex + 1}`}
+                      decoding="async"
+                      className="max-h-[400px] w-auto max-w-full object-contain rounded-lg"
+                    />
+                    <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-semibold backdrop-blur-sm group-hover:bg-indigo-600 transition-colors">
+                      <ZoomIn className="w-3.5 h-3.5" />
+                      Perbesar
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* DAFTAR PILIHAN JAWABAN */}
@@ -231,11 +279,12 @@ export function ExamEngine() {
                 const isSelected = currentAnswer?.selectedAnswer === option;
                 const optionText = optionLabels[option] || '';
                 const trimmedOption = optionText.trim();
-                const isImage = trimmedOption.startsWith('http://') || trimmedOption.startsWith('https://');
+                const isImage = currentQuestion.option_type === 'image' || isOptionImageUrl(trimmedOption);
 
                 return (
                   <button
                     key={option}
+                    type="button"
                     onClick={() => handleAnswer(option)}
                     className={`w-full text-left p-4 rounded-xl border flex items-start gap-4 transition-all shadow-none group ${
                       isSelected
@@ -257,15 +306,38 @@ export function ExamEngine() {
                           <MathText text={optionText} />
                         </span>
                       ) : (
-                        <div className="rounded-lg overflow-hidden bg-gray-50 border max-w-full sm:max-w-md flex justify-start p-2 mt-1">
-                          <img
-                            src={trimmedOption}
-                            alt={`Gambar Opsi ${option}`}
-                            className="max-h-40 object-contain rounded"
-                            onError={() => {
-                              console.error(`Gagal memuat gambar opsi ${option}`, trimmedOption);
+                        <div className="flex items-end gap-2 flex-wrap mt-1">
+                          <div className="rounded-lg overflow-hidden bg-white border border-gray-200 max-w-full sm:max-w-md flex justify-start p-2">
+                            <img
+                              src={trimmedOption}
+                              alt={`Gambar Opsi ${option}`}
+                              decoding="async"
+                              className="max-h-40 object-contain rounded"
+                              onError={() => {
+                                console.error(`Gagal memuat gambar opsi ${option}`, trimmedOption);
+                              }}
+                            />
+                          </div>
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setZoomImage({ url: trimmedOption, label: `Opsi ${option} (Soal No. ${currentQuestionIndex + 1})` });
                             }}
-                          />
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setZoomImage({ url: trimmedOption, label: `Opsi ${option} (Soal No. ${currentQuestionIndex + 1})` });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-gray-100 hover:bg-indigo-100 text-gray-600 hover:text-indigo-700 transition-colors cursor-zoom-in"
+                            title={`Perbesar gambar opsi ${option}`}
+                          >
+                            <ZoomIn className="w-3.5 h-3.5" />
+                            Zoom
+                          </span>
                         </div>
                       )}
                     </div>
@@ -284,7 +356,7 @@ export function ExamEngine() {
                 <ChevronLeft className="w-4 h-4" />
                 <span>Sebelumnya</span>
               </button>
-              <span className="text-xs font-mono text-gray-400">LESKD Engine v1.1</span>
+              <span className="text-xs font-mono text-gray-400">LESKD Engine v1.2</span>
               <button
                 onClick={goNext}
                 disabled={currentQuestionIndex === totalQuestions - 1}
@@ -324,8 +396,42 @@ export function ExamEngine() {
         </aside>
       </div>
 
-      {/* MODAL GLOBAL */}
+      {/* MODAL GLOBAL & LIGHTBOX ZOOM GAMBAR (AMAN DARI ANTI-CURANG) */}
       <AnimatePresence>
+        {zoomImage && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setZoomImage(null)}
+            className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-3 sm:p-6"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+            >
+              <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between gap-3 bg-gray-50">
+                <span className="text-xs sm:text-sm font-bold text-gray-800 truncate">{zoomImage.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setZoomImage(null)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-gray-100 border border-gray-200 text-xs font-semibold text-gray-600 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                  Tutup
+                </button>
+              </div>
+              <div className="p-3 sm:p-5 overflow-auto flex items-center justify-center bg-white">
+                <img
+                  src={zoomImage.url}
+                  alt={zoomImage.label}
+                  className="max-h-[78vh] w-auto max-w-full object-contain rounded-lg"
+                />
+              </div>
+            </div>
+          </motion.div>
+        )}
+
         {confirmSubmit && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm">
             <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }} className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-gray-100 space-y-5">
@@ -362,7 +468,7 @@ export function ExamEngine() {
                 *Catatan: Jika batas maksimal pelanggaran terlampaui, lembar ujian Anda akan otomatis dikumpulkan paksa oleh server.
               </p>
               <div className="flex justify-end pt-2">
-                <button onClick={dismissCheatModal} className="w-full sm:w-auto bg-rose-600 hover:bg-rose-700 text-white px-5 py-2 rounded-xl text-sm font-semibold shadow-md transition-colors">Saya Mengerti & Kembali Ujian</button>
+                <button onClick={dismissCheatModal} className="w-full sm:w-auto bg-rose-600 hover:bg-rose-700 text-white px-5 py-2 rounded-xl text-sm font-semibold shadow-md transition-colors">Saya Mengerti &amp; Kembali Ujian</button>
               </div>
             </motion.div>
           </div>
