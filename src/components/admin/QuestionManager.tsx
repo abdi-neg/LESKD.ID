@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Plus, Trash2, Edit3, Check, X, Search, Filter,
   BookOpen, Image, Loader2, RefreshCw, FileUp, Package, ChevronDown,
-  AlertCircle, Upload, Eye
+  AlertCircle, Upload, Eye, Table, Sparkles
 } from 'lucide-react';
 import { Question, Category, AnswerOption, ExamPackage, PackageType, OptionType } from '../../types';
 import { supabase } from '../../lib/supabase';
@@ -14,6 +14,13 @@ import MathText from '../common/MathText';
 const CATEGORIES: Category[] = ['TIU', 'TWK', 'TKP'];
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
 const PAGE_SIZE = 25;
+
+// Pengaturan Auto-Kompresi WebP (hemat hingga 70-90% Egress Storage saat Tryout Akbar)
+const MAX_IMAGE_WIDTH = 1100;
+const TARGET_IMAGE_BYTES = 80 * 1024; // Target <= 80 KB
+
+const KATEX_XY_TABLE_TEMPLATE =
+  '\n$$\\begin{array}{|c|c|} \\hline X & Y \\\\ \\hline 25\\% \\text{ dari } 120 & \\frac{3}{5} \\times 55 \\\\ \\hline \\end{array}$$\nHubungan yang tepat antara kuantitas $X$ dan $Y$ adalah ....';
 
 // Hanya tarik kolom publik exam_packages (TANPA kolom token) agar aman dengan penguncian kolom PostgreSQL
 const SAFE_PACKAGE_COLUMNS =
@@ -62,6 +69,137 @@ const catColors: Record<string, string> = {
   TKP: 'bg-amber-100 text-amber-700',
 };
 
+interface CompressionMeta {
+  originalBytes: number;
+  finalBytes: number;
+  mimeType: string;
+}
+
+function formatFileKB(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  return kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.round(kb)} KB`;
+}
+
+// Kompresi otomatis ke WebP di sisi browser (0 library tambahan, latar putih aman untuk PNG transparan)
+async function compressImageToWebP(file: File): Promise<{ file: File; meta: CompressionMeta }> {
+  const fallbackResult = {
+    file,
+    meta: {
+      originalBytes: file.size,
+      finalBytes: file.size,
+      mimeType: file.type || 'image/jpeg',
+    },
+  };
+
+  if (
+    typeof window === 'undefined' ||
+    !file.type.startsWith('image/') ||
+    file.type === 'image/svg+xml' ||
+    file.type === 'image/gif'
+  ) {
+    return fallbackResult;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Gagal membaca gambar'));
+      el.src = objectUrl;
+    });
+
+    const scale = img.naturalWidth > MAX_IMAGE_WIDTH ? MAX_IMAGE_WIDTH / img.naturalWidth : 1;
+    const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
+    const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fallbackResult;
+
+    // Isi latar putih agar gambar garis hitam PNG transparan (figural/tabel) tidak berubah latar hitam
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    const encode = (mime: string, quality: number) =>
+      new Promise<Blob | null>((resolve) => canvas.toBlob((blob) => resolve(blob), mime, quality));
+
+    const qualities = [0.84, 0.72, 0.62];
+    let bestBlob: Blob | null = null;
+
+    for (const q of qualities) {
+      let blob = await encode('image/webp', q);
+      if (!blob || blob.type !== 'image/webp') {
+        blob = await encode('image/jpeg', q);
+      }
+      if (blob) {
+        bestBlob = blob;
+        if (blob.size <= TARGET_IMAGE_BYTES) break;
+      }
+    }
+
+    if (!bestBlob) return fallbackResult;
+
+    // Jika file asli sudah lebih kecil dan tidak melebihi batas lebar, pakai file asli
+    if (bestBlob.size >= file.size && scale === 1) {
+      return fallbackResult;
+    }
+
+    const ext = bestBlob.type === 'image/webp' ? 'webp' : 'jpg';
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
+    const compressedFile = new File([bestBlob], `${baseName}.${ext}`, {
+      type: bestBlob.type,
+      lastModified: Date.now(),
+    });
+
+    return {
+      file: compressedFile,
+      meta: {
+        originalBytes: file.size,
+        finalBytes: compressedFile.size,
+        mimeType: compressedFile.type,
+      },
+    };
+  } catch (err) {
+    console.warn('Auto-kompresi gambar dilewati, memakai file asli:', err);
+    return fallbackResult;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function CompressionBadge({ meta }: { meta: CompressionMeta | null }) {
+  if (!meta) return null;
+  const savedPct =
+    meta.originalBytes > 0
+      ? Math.max(0, Math.round((1 - meta.finalBytes / meta.originalBytes) * 100))
+      : 0;
+  const isWebp = meta.mimeType === 'image/webp';
+  const isHeavy = meta.finalBytes > 120 * 1024;
+
+  return (
+    <div
+      className={`mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+        isHeavy
+          ? 'bg-amber-50 text-amber-800 border-amber-200'
+          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      }`}
+    >
+      <Sparkles className="w-3 h-3 flex-shrink-0" />
+      <span>
+        {isWebp ? 'Auto WebP' : 'Teroptimasi'}: {formatFileKB(meta.originalBytes)} →{' '}
+        <strong>{formatFileKB(meta.finalBytes)}</strong>
+        {savedPct > 0 ? ` (hemat ${savedPct}%)` : ''}
+      </span>
+    </div>
+  );
+}
+
 function PackageCompletenessCard({ pkg, counts, requirements }: { pkg: ExamPackage; counts: any; requirements: any }) {
   if (pkg.package_type === 'TO_SUBKATEGORI') {
     return (
@@ -103,16 +241,21 @@ export default function QuestionManager() {
 
   const [imageFile, setImageFile] = useState<any>(null);
   const [imagePreview, setImagePreview] = useState<any>(null);
+  const [imageCompMeta, setImageCompMeta] = useState<CompressionMeta | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [expImageFile, setExpImageFile] = useState<any>(null);
   const [expImagePreview, setExpImagePreview] = useState<any>(null);
+  const [expCompMeta, setExpCompMeta] = useState<CompressionMeta | null>(null);
   const expFileInputRef = useRef<HTMLInputElement>(null);
 
   const [optImageFiles, setOptImageFiles] = useState<Record<string, any>>({
     A: null, B: null, C: null, D: null, E: null
   });
   const [optImagePreviews, setOptImagePreviews] = useState<Record<string, any>>({
+    A: null, B: null, C: null, D: null, E: null
+  });
+  const [optCompMeta, setOptCompMeta] = useState<Record<string, CompressionMeta | null>>({
     A: null, B: null, C: null, D: null, E: null
   });
 
@@ -243,55 +386,100 @@ export default function QuestionManager() {
     setSearchParams({ pkg: String(pkg.id) }, { replace: true });
   }
 
-  function handleImageChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function handleImageChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
+    const { file, meta } = await compressImageToWebP(rawFile);
     setImageFile(file);
     setImagePreview(URL.createObjectURL(file));
+    setImageCompMeta(meta);
   }
 
   function removeImage() {
     setImageFile(null);
     setImagePreview(null);
+    setImageCompMeta(null);
     setForm({ ...form, image_url: null });
     if (fileInputRef.current) fileInputRef.current.value = '';
   }
 
-  function handleExpImageChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function handleExpImageChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
+    const { file, meta } = await compressImageToWebP(rawFile);
     setExpImageFile(file);
     setExpImagePreview(URL.createObjectURL(file));
+    setExpCompMeta(meta);
   }
 
   function removeExpImage() {
     setExpImageFile(null);
     setExpImagePreview(null);
+    setExpCompMeta(null);
     setForm({ ...form, explanation_image_url: null });
     if (expFileInputRef.current) expFileInputRef.current.value = '';
   }
 
-  function handleOptImageChange(e: React.ChangeEvent<HTMLInputElement>, optKey: string) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function handleOptImageChange(e: React.ChangeEvent<HTMLInputElement>, optKey: string) {
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
+    const { file, meta } = await compressImageToWebP(rawFile);
     setOptImageFiles((prev) => ({ ...prev, [optKey]: file }));
     setOptImagePreviews((prev) => ({ ...prev, [optKey]: URL.createObjectURL(file) }));
+    setOptCompMeta((prev) => ({ ...prev, [optKey]: meta }));
   }
 
   function removeOptImage(optKey: string) {
     setOptImageFiles((prev) => ({ ...prev, [optKey]: null }));
     setOptImagePreviews((prev) => ({ ...prev, [optKey]: null }));
+    setOptCompMeta((prev) => ({ ...prev, [optKey]: null }));
     const fieldName = `option_${optKey.toLowerCase()}` as keyof typeof form;
     setForm((prev) => ({ ...prev, [fieldName]: '' }));
   }
 
+  function handleInsertKatexTable() {
+    setForm((prev) => ({
+      ...prev,
+      question_text: prev.question_text
+        ? `${prev.question_text}${KATEX_XY_TABLE_TEMPLATE}`
+        : `Perhatikan hubungan kuantitas $X$ dan $Y$ berikut:${KATEX_XY_TABLE_TEMPLATE}`,
+    }));
+  }
+
+  function handleFillFiguralOptionLabels() {
+    setForm((prev) => ({
+      ...prev,
+      option_type: 'text',
+      option_a: 'Gambar A',
+      option_b: 'Gambar B',
+      option_c: 'Gambar C',
+      option_d: 'Gambar D',
+      option_e: 'Gambar E',
+    }));
+  }
+
   async function uploadImage(file: File): Promise<any> {
-    const ext = file.name.split('.').pop();
-    const path = `${crypto.randomUUID()}.${ext}`;
+    const extFromMime =
+      file.type === 'image/webp'
+        ? 'webp'
+        : file.type === 'image/jpeg'
+          ? 'jpg'
+          : file.type === 'image/png'
+            ? 'png'
+            : file.name.split('.').pop() || 'webp';
+
+    const path = `${crypto.randomUUID()}.${extFromMime}`;
     const { error } = await supabase.storage
       .from('question-images')
-      .upload(path, file, { upsert: false });
-    if (error) return null;
+      .upload(path, file, {
+        upsert: false,
+        contentType: file.type || 'image/webp',
+        cacheControl: '31536000', // Cache browser & CDN 1 tahun untuk hemat Egress
+      });
+    if (error) {
+      console.error('Gagal mengunggah gambar ke Storage:', error);
+      return null;
+    }
     const { data } = supabase.storage.from('question-images').getPublicUrl(path);
     return data.publicUrl;
   }
@@ -386,9 +574,11 @@ export default function QuestionManager() {
     });
     setImageFile(null);
     setImagePreview(q.image_url ?? null);
+    setImageCompMeta(null);
 
     setExpImageFile(null);
     setExpImagePreview(q.explanation_image_url ?? null);
+    setExpCompMeta(null);
 
     const initialPreviews: Record<string, any> = { A: null, B: null, C: null, D: null, E: null };
     if (q.option_type === 'image') {
@@ -398,6 +588,7 @@ export default function QuestionManager() {
     }
     setOptImageFiles({ A: null, B: null, C: null, D: null, E: null });
     setOptImagePreviews(initialPreviews);
+    setOptCompMeta({ A: null, B: null, C: null, D: null, E: null });
 
     setEditId(q.id);
     setShowForm(true);
@@ -431,14 +622,17 @@ export default function QuestionManager() {
     setForm(emptyForm);
     setImageFile(null);
     setImagePreview(null);
+    setImageCompMeta(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
 
     setExpImageFile(null);
     setExpImagePreview(null);
+    setExpCompMeta(null);
     if (expFileInputRef.current) expFileInputRef.current.value = '';
 
     setOptImageFiles({ A: null, B: null, C: null, D: null, E: null });
     setOptImagePreviews({ A: null, B: null, C: null, D: null, E: null });
+    setOptCompMeta({ A: null, B: null, C: null, D: null, E: null });
 
     if (selectedPkg) {
       setSearchParams({ pkg: String(selectedPkg.id) }, { replace: true });
@@ -568,10 +762,13 @@ export default function QuestionManager() {
                 setEditId(null);
                 setImageFile(null);
                 setImagePreview(null);
+                setImageCompMeta(null);
                 setExpImageFile(null);
                 setExpImagePreview(null);
+                setExpCompMeta(null);
                 setOptImageFiles({ A: null, B: null, C: null, D: null, E: null });
                 setOptImagePreviews({ A: null, B: null, C: null, D: null, E: null });
+                setOptCompMeta({ A: null, B: null, C: null, D: null, E: null });
                 if (fileInputRef.current) fileInputRef.current.value = '';
                 if (expFileInputRef.current) expFileInputRef.current.value = '';
                 setSearchParams({ pkg: String(selectedPkg.id) }, { replace: true });
@@ -645,7 +842,7 @@ export default function QuestionManager() {
                         value={form.sub_category}
                         onChange={(e) => setForm({ ...form, sub_category: e.target.value })}
                         required
-                        placeholder="Contoh: Silogisme, Nasionalisme, TKP Jejaring"
+                        placeholder="Contoh: Silogisme, Figural Serial, Perbandingan Kuantitatif"
                         className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a] bg-white text-gray-800"
                       />
                     </div>
@@ -667,21 +864,34 @@ export default function QuestionManager() {
                   </div>
 
                   <div className="mb-4">
-                    <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                      Teks Pertanyaan <span className="text-xs font-normal text-gray-400">(gunakan $...$ untuk rumus matematika)</span>
-                    </label>
+                    <div className="flex items-center justify-between flex-wrap gap-2 mb-1.5">
+                      <label className="block text-sm font-medium text-gray-700">
+                        Teks Pertanyaan <span className="text-xs font-normal text-gray-400">(gunakan $...$ untuk rumus, $$...$$ untuk tabel/blok)</span>
+                      </label>
+                      {form.category === 'TIU' && (
+                        <button
+                          type="button"
+                          onClick={handleInsertKatexTable}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#1e3a8a] bg-blue-50 hover:bg-blue-100 border border-blue-200/80 px-2.5 py-1 rounded-lg transition-colors"
+                          title="Sisipkan template tabel perbandingan X dan Y berbasis KaTeX (0 KB Egress)"
+                        >
+                          <Table className="w-3.5 h-3.5" />
+                          + Sisipkan Tabel X &amp; Y (KaTeX)
+                        </button>
+                      )}
+                    </div>
                     <textarea
                       value={form.question_text}
                       onChange={(e) => setForm({ ...form, question_text: e.target.value })}
-                      rows={3}
+                      rows={4}
                       required
                       placeholder="Masukkan pertanyaan di sini..."
-                      className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a] resize-none"
+                      className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a] resize-y"
                     />
                     {form.question_text.includes('$') && (
                       <div className="mt-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2.5">
                         <p className="text-[11px] font-bold text-[#1e3a8a] flex items-center gap-1 mb-1">
-                          <Eye className="w-3.5 h-3.5" /> Pratinjau Rumus Soal:
+                          <Eye className="w-3.5 h-3.5" /> Pratinjau Rumus / Tabel Soal:
                         </p>
                         <div className="text-sm text-gray-800 leading-relaxed whitespace-pre-wrap overflow-x-auto">
                           <MathText text={form.question_text} />
@@ -690,26 +900,52 @@ export default function QuestionManager() {
                     )}
                   </div>
 
-                  {/* Upload Gambar Soal */}
+                  {/* Upload Gambar Soal (Auto-Kompresi WebP < 80 KB) */}
                   <div className="mb-4">
-                    <label className="block text-sm font-medium text-gray-700 mb-1.5">Gambar Soal (opsional)</label>
+                    <div className="flex items-center justify-between flex-wrap gap-2 mb-1.5">
+                      <label className="block text-sm font-medium text-gray-700">
+                        Gambar Soal / Tabel Kompleks / 1-Gambar Figural (opsional)
+                      </label>
+                      <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                        Auto-Kompres WebP (&le; 80 KB)
+                      </span>
+                    </div>
                     {imagePreview ? (
-                      <div className="relative inline-block">
-                        <img src={imagePreview} alt="Preview soal" className="max-h-48 max-w-full rounded-xl border border-gray-200 object-contain" />
-                        <button type="button" onClick={removeImage} className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center shadow-md"><X className="w-3.5 h-3.5" /></button>
+                      <div className="space-y-1">
+                        <div className="relative inline-block">
+                          <img src={imagePreview} alt="Preview soal" className="max-h-56 max-w-full rounded-xl border border-gray-200 bg-white p-1 object-contain" />
+                          <button type="button" onClick={removeImage} className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center shadow-md"><X className="w-3.5 h-3.5" /></button>
+                        </div>
+                        <div>
+                          <CompressionBadge meta={imageCompMeta} />
+                        </div>
                       </div>
                     ) : (
-                      <label className="flex flex-col items-center justify-center w-full h-28 border-2 border-dashed border-gray-300 rounded-xl cursor-pointer hover:border-[#1e3a8a] hover:bg-blue-50/30">
-                        <Image className="w-7 h-7 text-gray-300 mb-2" />
-                        <span className="text-sm text-gray-500">Klik untuk upload gambar</span>
+                      <label className="flex flex-col items-center justify-center w-full h-28 border-2 border-dashed border-gray-300 rounded-xl cursor-pointer hover:border-[#1e3a8a] hover:bg-blue-50/30 transition-colors">
+                        <Image className="w-7 h-7 text-gray-300 mb-1.5" />
+                        <span className="text-sm text-gray-500 font-medium">Klik untuk upload gambar soal / figural / tabel</span>
+                        <span className="text-[11px] text-gray-400 mt-0.5">Otomatis dikonversi ke WebP ringan tanpa merusak ketajaman</span>
                         <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
                       </label>
                     )}
                   </div>
 
                   <div className="mb-4">
-                    <label className="block text-sm font-medium text-gray-700 mb-2">Tipe Pilihan Jawaban</label>
-                    <div className="flex gap-2">
+                    <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Tipe Pilihan Jawaban</label>
+                      {form.category === 'TIU' && (
+                        <button
+                          type="button"
+                          onClick={handleFillFiguralOptionLabels}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors"
+                          title="Cocok untuk soal 1 Gambar Figural Gabungan (hemat Egress & cepat diinput)"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Isi Cepat Opsi &ldquo;Gambar A&ndash;E&rdquo;
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex gap-2 flex-wrap">
                       {(['text', 'image'] as OptionType[]).map((t) => (
                         <button
                           key={t}
@@ -717,7 +953,7 @@ export default function QuestionManager() {
                           onClick={() => setForm({ ...form, option_type: t })}
                           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border-2 transition-all ${form.option_type === t ? 'border-[#1e3a8a] bg-[#1e3a8a]/5 text-[#1e3a8a]' : 'border-gray-200 bg-white text-gray-500'}`}
                         >
-                          {t === 'text' ? 'Teks' : 'Gambar (Figural)'}
+                          {t === 'text' ? 'Teks (Disarankan untuk 1-Gambar Figural)' : 'Gambar Terpisah per Opsi'}
                         </button>
                       ))}
                     </div>
@@ -738,16 +974,21 @@ export default function QuestionManager() {
                               <label className="block text-xs font-medium text-gray-600 mb-1">Opsi {opt}</label>
 
                               {form.option_type === 'image' ? (
-                                <div className="space-y-2">
+                                <div className="space-y-1.5">
                                   {optImagePreviews[opt] ? (
-                                    <div className="relative inline-block mt-1">
-                                      <img src={optImagePreviews[opt]!} alt={`Preview Opsi ${opt}`} className="max-h-24 rounded-xl border border-gray-200 object-contain" />
-                                      <button type="button" onClick={() => removeOptImage(opt)} className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center shadow-md"><X className="w-3 h-3" /></button>
+                                    <div>
+                                      <div className="relative inline-block mt-1">
+                                        <img src={optImagePreviews[opt]!} alt={`Preview Opsi ${opt}`} className="max-h-24 rounded-xl border border-gray-200 bg-white p-1 object-contain" />
+                                        <button type="button" onClick={() => removeOptImage(opt)} className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center shadow-md"><X className="w-3 h-3" /></button>
+                                      </div>
+                                      <div>
+                                        <CompressionBadge meta={optCompMeta[opt]} />
+                                      </div>
                                     </div>
                                   ) : (
                                     <label className="flex items-center gap-2 px-4 py-2 bg-gray-50 border border-gray-200 border-dashed rounded-xl text-xs font-semibold text-gray-600 hover:bg-blue-50/40 hover:border-[#1e3a8a] cursor-pointer transition-all w-full sm:w-max">
                                       <Upload className="w-3.5 h-3.5 text-gray-400" />
-                                      <span>Upload Gambar Opsi {opt}</span>
+                                      <span>Upload Gambar Opsi {opt} (Auto WebP)</span>
                                       <input type="file" accept="image/*" onChange={(e) => handleOptImageChange(e, opt)} className="hidden" />
                                     </label>
                                   )}
@@ -802,7 +1043,7 @@ export default function QuestionManager() {
                       onChange={(e) => setForm({ ...form, explanation: e.target.value })}
                       rows={3}
                       placeholder="Jelaskan mengapa jawaban tersebut benar..."
-                      className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm resize-none"
+                      className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm resize-y"
                     />
                     {form.explanation.includes('$') && (
                       <div className="mt-2 bg-blue-50/60 border border-blue-100 rounded-xl px-3.5 py-2.5">
@@ -816,13 +1057,18 @@ export default function QuestionManager() {
                     )}
                   </div>
 
-                  {/* Komponen Upload Gambar Pembahasan */}
+                  {/* Komponen Upload Gambar Pembahasan (Auto-Kompresi WebP) */}
                   <div className="mb-6">
-                    <label className="block text-sm font-medium text-gray-700 mb-1.5">Gambar Pembahasan (opsional)</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">Gambar Pembahasan (opsional — Auto WebP)</label>
                     {expImagePreview ? (
-                      <div className="relative inline-block">
-                        <img src={expImagePreview} alt="Preview pembahasan" className="max-h-48 max-w-full rounded-xl border border-gray-200 object-contain" />
-                        <button type="button" onClick={removeExpImage} className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center shadow-md"><X className="w-3.5 h-3.5" /></button>
+                      <div className="space-y-1">
+                        <div className="relative inline-block">
+                          <img src={expImagePreview} alt="Preview pembahasan" className="max-h-48 max-w-full rounded-xl border border-gray-200 bg-white p-1 object-contain" />
+                          <button type="button" onClick={removeExpImage} className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center shadow-md"><X className="w-3.5 h-3.5" /></button>
+                        </div>
+                        <div>
+                          <CompressionBadge meta={expCompMeta} />
+                        </div>
                       </div>
                     ) : (
                       <label className="flex flex-col items-center justify-center w-full h-24 border-2 border-dashed border-gray-300 rounded-xl cursor-pointer hover:border-amber-500 hover:bg-amber-50/20">
@@ -894,6 +1140,12 @@ export default function QuestionManager() {
                         <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-gray-100 text-gray-600 border border-gray-200/60 uppercase tracking-wide">
                           {q.sub_category ? q.sub_category : 'Umum'}
                         </span>
+
+                        {q.image_url && (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+                            Bergambar
+                          </span>
+                        )}
 
                         <span className="text-xs text-gray-400">{String(q.id).slice(0, 8)}</span>
                       </div>
