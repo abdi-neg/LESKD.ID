@@ -15,7 +15,9 @@ import {
   Zap,
   Award,
   Percent,
-  Trophy
+  Trophy,
+  ZoomIn,
+  X
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
@@ -24,7 +26,7 @@ import MathText from '../common/MathText';
 
 type AnswerOption = 'A' | 'B' | 'C' | 'D' | 'E';
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
-const IMAGE_EXTENSIONS = ['.jpeg', '.jpg', '.gif', '.png', '.webp'];
+const IMAGE_EXTENSIONS = ['.jpeg', '.jpg', '.gif', '.png', '.webp', '.svg', '.avif'];
 
 interface ReviewMeta {
   user_name?: string;
@@ -47,8 +49,10 @@ interface MistakeBadge {
 }
 
 function isImageUrl(url: string): boolean {
-  if (url.includes('supabase.co/storage')) return true;
-  const cleanPath = url.toLowerCase().split('?')[0];
+  const trimmed = url.trim();
+  if (/^data:image\//i.test(trimmed)) return true;
+  if (trimmed.includes('supabase.co/storage')) return true;
+  const cleanPath = trimmed.toLowerCase().split('?')[0];
   return IMAGE_EXTENSIONS.some((ext) => cleanPath.endsWith(ext));
 }
 
@@ -62,7 +66,12 @@ function formatDurationReadable(seconds: number): string {
   return `${secs}d`;
 }
 
-function renderTextWithImages(text: any, isOption = false) {
+function renderTextWithImages(
+  text: any,
+  isOption = false,
+  onZoomImage?: (url: string, label: string) => void,
+  zoomLabel = 'Pratinjau Gambar'
+) {
   if (!text) return null;
   if (typeof text !== 'string') return text;
 
@@ -72,6 +81,27 @@ function renderTextWithImages(text: any, isOption = false) {
   const parts = cleanText.split(urlRegex);
 
   if (parts.length === 1) {
+    if (isImageUrl(cleanText)) {
+      return (
+        <img
+          src={cleanText}
+          alt={zoomLabel}
+          loading="lazy"
+          onClick={(e) => {
+            if (onZoomImage) {
+              e.stopPropagation();
+              onZoomImage(cleanText, zoomLabel);
+            }
+          }}
+          className={`${
+            isOption
+              ? 'max-h-28 w-auto object-contain rounded-lg border border-gray-200 p-1 bg-white inline-block mt-1'
+              : 'max-h-72 max-w-full object-contain rounded-xl border border-blue-200 p-1.5 bg-white block my-2'
+          } ${onZoomImage ? 'cursor-zoom-in hover:border-indigo-400 transition-colors' : ''}`}
+        />
+      );
+    }
+
     return (
       <span className="whitespace-pre-wrap leading-relaxed">
         <MathText text={cleanText} />
@@ -79,9 +109,11 @@ function renderTextWithImages(text: any, isOption = false) {
     );
   }
 
-  const imageClass = isOption
-    ? 'max-h-24 w-auto object-contain rounded-lg border border-gray-200 p-1 bg-white inline-block mt-1.5'
-    : 'max-h-64 max-w-full object-contain rounded-xl border border-blue-200 p-1.5 bg-white block my-2';
+  const imageClass = `${
+    isOption
+      ? 'max-h-28 w-auto object-contain rounded-lg border border-gray-200 p-1 bg-white inline-block mt-1.5'
+      : 'max-h-72 max-w-full object-contain rounded-xl border border-blue-200 p-1.5 bg-white block my-2'
+  } ${onZoomImage ? 'cursor-zoom-in hover:border-indigo-400 transition-colors' : ''}`;
 
   return (
     <span className="whitespace-pre-wrap leading-relaxed inline-block w-full">
@@ -92,7 +124,14 @@ function renderTextWithImages(text: any, isOption = false) {
               <img
                 key={i}
                 src={part}
-                alt="ilustrasi gambar"
+                alt={zoomLabel}
+                loading="lazy"
+                onClick={(e) => {
+                  if (onZoomImage) {
+                    e.stopPropagation();
+                    onZoomImage(part, zoomLabel);
+                  }
+                }}
                 className={imageClass}
                 onError={(e) => {
                   e.currentTarget.style.display = 'none';
@@ -122,7 +161,7 @@ function resolveSelectedAnswer(answer: any): any {
   return answer.selectedAnswer ?? answer.answer ?? answer.user_answer ?? answer.selected_answer ?? null;
 }
 
-function QuestionCard({ question, answer, displayNumber, forceExpand, anchorId }: any) {
+function QuestionCard({ question, answer, displayNumber, forceExpand, anchorId, onZoomImage }: any) {
   const [localExpanded, setLocalExpanded] = useState(false);
 
   useEffect(() => {
@@ -246,15 +285,29 @@ function QuestionCard({ question, answer, displayNumber, forceExpand, anchorId }
           <motion.div initial={{ height: 0 }} animate={{ height: 'auto' }} exit={{ height: 0 }} className="overflow-hidden">
             <div className="px-4 pb-4 border-t border-gray-50 bg-white">
               {mainImage && (
-                <div className="rounded-xl overflow-hidden bg-gray-50 border p-4 mt-3 flex justify-center">
-                  <img src={mainImage} alt="soal utama" className="max-h-64 object-contain" />
-                </div>
+                <button
+                  type="button"
+                  onClick={() => onZoomImage?.(mainImage, `Gambar Soal #${displayNumber}`)}
+                  className="group relative w-full rounded-xl overflow-hidden bg-gray-50 border border-gray-200 hover:border-indigo-300 p-3 mt-3 flex justify-center cursor-zoom-in transition-colors"
+                  title="Ketuk untuk memperbesar gambar"
+                >
+                  <img
+                    src={mainImage}
+                    alt={`Gambar Soal #${displayNumber}`}
+                    loading="lazy"
+                    className="max-h-[380px] w-auto max-w-full object-contain rounded-lg bg-white"
+                  />
+                  <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-semibold group-hover:bg-indigo-600 transition-colors">
+                    <ZoomIn className="w-3.5 h-3.5" />
+                    Perbesar
+                  </span>
+                </button>
               )}
 
               <div className="mt-3 space-y-2">
                 {OPTIONS.map((opt) => {
-                  const text = optionTexts[opt];
-                  const content = text ? text : (optionImages[opt] ?? '');
+                  const text = String(optionTexts[opt] ?? '').trim();
+                  const separateImg = String(optionImages[opt] ?? '').trim();
                   const isKey = !isTKP && String(opt).toUpperCase() === String(correctAns).toUpperCase();
                   const isChosen = selected !== null && String(selected).toUpperCase() === String(opt).toUpperCase();
                   const optPts = getOptionPoints(opt);
@@ -273,8 +326,19 @@ function QuestionCard({ question, answer, displayNumber, forceExpand, anchorId }
                       }`}
                     >
                       <span className="font-bold mt-0.5">{opt}.</span>
-                      <div className="flex-1 min-w-0">
-                        {renderTextWithImages(content, true)}
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        {text &&
+                          renderTextWithImages(text, true, onZoomImage, `Opsi ${opt} — Soal #${displayNumber}`)}
+
+                        {separateImg && separateImg !== text && (
+                          <img
+                            src={separateImg}
+                            alt={`Opsi ${opt} Soal #${displayNumber}`}
+                            loading="lazy"
+                            onClick={() => onZoomImage?.(separateImg, `Opsi ${opt} — Soal #${displayNumber}`)}
+                            className="max-h-28 w-auto object-contain rounded-lg border border-gray-200 p-1 bg-white block cursor-zoom-in hover:border-indigo-400 transition-colors"
+                          />
+                        )}
 
                         {isTKP && optPts > 0 && (
                           <div className="mt-2">
@@ -296,16 +360,33 @@ function QuestionCard({ question, answer, displayNumber, forceExpand, anchorId }
                   </p>
 
                   {explanationImage && (
-                    <img
-                      src={explanationImage}
-                      alt="Gambar Penjelasan"
-                      className="max-h-64 max-w-full object-contain mb-3 rounded-xl border border-blue-100 p-1.5 bg-white block"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => onZoomImage?.(explanationImage, `Gambar Pembahasan #${displayNumber}`)}
+                      className="group relative inline-block mb-3 rounded-xl border border-blue-200 hover:border-indigo-400 p-1.5 bg-white cursor-zoom-in transition-colors"
+                      title="Ketuk untuk memperbesar gambar pembahasan"
+                    >
+                      <img
+                        src={explanationImage}
+                        alt={`Gambar Pembahasan #${displayNumber}`}
+                        loading="lazy"
+                        className="max-h-72 max-w-full object-contain rounded-lg block"
+                      />
+                      <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900/75 text-white text-[10px] font-semibold group-hover:bg-indigo-600 transition-colors">
+                        <ZoomIn className="w-3 h-3" />
+                        Perbesar
+                      </span>
+                    </button>
                   )}
 
                   {explanationText && (
-                    <div className="text-sm text-gray-700 w-full">
-                      {renderTextWithImages(explanationText, false)}
+                    <div className="text-sm text-gray-700 w-full overflow-x-auto">
+                      {renderTextWithImages(
+                        explanationText,
+                        false,
+                        onZoomImage,
+                        `Pembahasan Soal #${displayNumber}`
+                      )}
                     </div>
                   )}
                 </div>
@@ -362,6 +443,7 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [globalExpand, setGlobalExpand] = useState(false);
   const [focusedNumber, setFocusedNumber] = useState<number | null>(null);
+  const [zoomImage, setZoomImage] = useState<{ url: string; label: string } | null>(null);
 
   const [fetchedQuestions, setFetchedQuestions] = useState<any[]>([]);
   const [fetchedAnswers, setFetchedAnswers] = useState<any>({});
@@ -381,6 +463,15 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     (state as any)?.reviewId;
 
   const resolvedResultId = urlReviewId ?? stateReviewId ?? localStorage.getItem('leskd_saved_review_id');
+
+  useEffect(() => {
+    if (!zoomImage) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomImage(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [zoomImage]);
 
   // Bangun metadata dari sesi memori aktif (saat langsung klik Pembahasan dari ExamResults)
   const memoryMeta: ReviewMeta | null = (() => {
@@ -785,7 +876,7 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
               {isAdmin
                 ? `Mode Tinjauan Admin${resolvedMeta?.user_name ? ` • ${resolvedMeta.user_name}` : ''}`
                 : 'Lembar Evaluasi Pribadi'}{' '}
-              • Menampilkan {filteredQuestions.length} dari {numberedQuestions.length} soal
+              - Menampilkan {filteredQuestions.length} dari {numberedQuestions.length} soal
             </p>
           </div>
         </div>
@@ -848,7 +939,7 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
               <p className={`text-xl font-extrabold ${paceEvaluation ? paceEvaluation.textClass : 'text-gray-700'}`}>
                 {avgSecondsPerQuestion !== null ? `${avgSecondsPerQuestion}d/soal` : '-'}
               </p>
-              <p className="text-[11px] text-gray-500">Target BKN ≤ 54d</p>
+              <p className="text-[11px] text-gray-500">Target BKN &le; 54d</p>
             </div>
 
             <div className="rounded-2xl bg-rose-50/60 border border-rose-100 p-3.5 text-center">
@@ -1029,6 +1120,7 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
               displayNumber={q.originalNumber}
               forceExpand={globalExpand || focusedNumber === q.originalNumber}
               anchorId={`review-q-${q.originalNumber}`}
+              onZoomImage={(url: string, label: string) => setZoomImage({ url, label })}
             />
           ))
         ) : (
@@ -1043,9 +1135,45 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
           </div>
         )}
       </div>
+
+      {/* LIGHTBOX ZOOM GAMBAR PEMBAHASAN */}
+      <AnimatePresence>
+        {zoomImage && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setZoomImage(null)}
+            className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-3 sm:p-6"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+            >
+              <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between gap-3 bg-gray-50">
+                <span className="text-xs sm:text-sm font-bold text-gray-800 truncate">{zoomImage.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setZoomImage(null)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-gray-100 border border-gray-200 text-xs font-semibold text-gray-600 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                  Tutup
+                </button>
+              </div>
+              <div className="p-3 sm:p-5 overflow-auto flex items-center justify-center bg-white">
+                <img
+                  src={zoomImage.url}
+                  alt={zoomImage.label}
+                  className="max-h-[78vh] w-auto max-w-full object-contain rounded-lg"
+                />
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
 
 export default ExamReview;
- 
