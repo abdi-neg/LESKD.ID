@@ -132,6 +132,8 @@ export interface ExamPackage {
   question_count?: number;
   target_groups?: string[];
   is_teaser?: boolean;
+  allow_review?: boolean;
+  allow_retake?: boolean;
 }
 
 export interface QuestionAnswer {
