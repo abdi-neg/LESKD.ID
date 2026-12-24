@@ -15,7 +15,8 @@ import {
   Clock,
   Zap,
   AlertTriangle,
-  Award
+  Award,
+  Lock
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { EXAM_CONFIGS } from '../../data/mockData';
@@ -36,7 +37,7 @@ interface VerifyTokenResponse {
 
 // Hanya ambil kolom metadata aman (TANPA kolom token) saat memulai ulang ujian
 const SAFE_PACKAGE_COLUMNS =
-  'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, created_at';
+  'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, allow_review, allow_retake, created_at';
 
 export function ExamResults() {
   const { state, dispatch, startExam } = useApp();
@@ -46,11 +47,56 @@ export function ExamResults() {
   const [savedResultId, setSavedResultId] = useState<any>(() => (session as any)?.resultId ?? null);
   const savedRef = useRef(false);
 
+  const [pkgRules, setPkgRules] = useState<{
+    loaded: boolean;
+    allowReview: boolean;
+    allowRetake: boolean;
+  }>(() => ({
+    loaded: !session?.packageId,
+    allowReview: true,
+    allowRetake: true,
+  }));
+
   const [isTokenModalOpen, setIsTokenModalOpen] = useState(false);
   const [inputToken, setInputToken] = useState('');
   const [tokenError, setTokenError] = useState('');
   const [isValidating, setIsValidating] = useState(false);
 
+  // Tarik aturan terbaru allow_review & allow_retake paket (~25 Byte)
+  useEffect(() => {
+    if (!session?.packageId) {
+      setPkgRules({ loaded: true, allowReview: true, allowRetake: true });
+      return;
+    }
+
+    let isMounted = true;
+    (async () => {
+      const { data, error } = await supabase
+        .from('exam_packages')
+        .select('allow_review, allow_retake')
+        .eq('id', session.packageId)
+        .maybeSingle();
+
+      if (!isMounted) return;
+      if (error) {
+        console.error('Gagal memeriksa aturan paket di ExamResults:', error);
+        setPkgRules({ loaded: true, allowReview: true, allowRetake: true });
+        return;
+      }
+
+      setPkgRules({
+        loaded: true,
+        allowReview: data?.allow_review !== false,
+        allowRetake: data?.allow_retake !== false,
+      });
+    })();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [session?.packageId]);
+
+  // Pastikan skor & review_snapshot tersimpan di DB (fallback hanya jika dbResultId kosong)
   useEffect(() => {
     if (!session?.scores) return;
     if (!profile) return;
@@ -62,17 +108,13 @@ export function ExamResults() {
     const rawPkgType = ((session as any).packageType ?? '').toUpperCase();
     const isSubKategori = rawPkgType === 'TO_SUBKATEGORI';
 
-    const snapshot = buildReviewSnapshot(session);
-
-    // submitExamSession di AppContext sudah menyimpan skor final & review_snapshot ke Supabase.
-    // Hindari double-write: cukup simpan cache lokal dan aktifkan tombol pembahasan secara instan.
     if (dbResultId) {
-      saveReviewSnapshot(dbResultId, snapshot);
       setSavedResultId(dbResultId);
       return;
     }
 
-    // Fallback pengaman hanya jika sesi tiba di halaman hasil tanpa dbResultId
+    const snapshot = buildReviewSnapshot(session);
+
     (async () => {
       const config = EXAM_CONFIGS[examType] ?? EXAM_CONFIGS.FULL;
       const twkCount = questions.filter((q) => q.category === 'TWK').length;
@@ -132,11 +174,18 @@ export function ExamResults() {
       }).select('id').maybeSingle();
 
       if (data?.id) {
-        saveReviewSnapshot(data.id, snapshot);
         setSavedResultId(data.id);
       }
     })();
   }, [session, profile]);
+
+  // Simpan cache snapshot ke localStorage HANYA jika pembahasan memang diizinkan (anti-intip DevTools)
+  useEffect(() => {
+    if (!session?.scores || !savedResultId) return;
+    if (!pkgRules.loaded || !pkgRules.allowReview) return;
+    const snapshot = buildReviewSnapshot(session);
+    saveReviewSnapshot(savedResultId, snapshot);
+  }, [session, savedResultId, pkgRules.loaded, pkgRules.allowReview]);
 
   if (!session?.scores) return null;
 
@@ -320,7 +369,7 @@ export function ExamResults() {
   // Validasi Token Ulangi Ujian via Supabase RPC (Anti-Intip Token & Cek access_groups)
   const handleVerifyTokenAndRepeat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isValidating) return;
+    if (isValidating || !pkgRules.allowRetake) return;
 
     const inputTokenClean = inputToken.trim();
 
@@ -338,7 +387,6 @@ export function ExamResults() {
     setIsValidating(true);
 
     try {
-      // 1. Verifikasi token, status aktif, persetujuan akun, dan access_groups di server
       const { data: verifyData, error: rpcError } = await supabase.rpc('verify_package_token', {
         p_package_id: session.packageId,
         p_token: inputTokenClean,
@@ -360,7 +408,6 @@ export function ExamResults() {
         return;
       }
 
-      // 2. Tarik metadata paket yang aman (TANPA kolom token) untuk memulai sesi baru
       const { data: pkgData, error: pkgError } = await supabase
         .from('exam_packages')
         .select(SAFE_PACKAGE_COLUMNS)
@@ -369,6 +416,13 @@ export function ExamResults() {
 
       if (pkgError || !pkgData) {
         setTokenError('Gagal memuat metadata paket ujian. Silakan coba lagi.');
+        setIsValidating(false);
+        return;
+      }
+
+      if ((pkgData as any).allow_retake === false) {
+        setPkgRules((prev) => ({ ...prev, allowRetake: false }));
+        setTokenError('Paket ini hanya dapat dikerjakan 1 kali per akun.');
         setIsValidating(false);
         return;
       }
@@ -385,7 +439,7 @@ export function ExamResults() {
   };
 
   const handleOpenReview = () => {
-    if (!savedResultId) return;
+    if (!savedResultId || !pkgRules.allowReview) return;
     try {
       localStorage.setItem('leskd_saved_review_id', String(savedResultId));
     } catch {
@@ -539,47 +593,50 @@ export function ExamResults() {
               </div>
             </div>
 
-            <div className="pt-2 border-t border-gray-100">
-              <div className="flex items-center justify-between mb-2.5">
-                <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-500" />
-                  {isPureTkpDrilling ? 'Nomor Belum Optimal (Poin <= 3)' : 'Prioritas Nomor Perlu Dibahas'}
-                </span>
-                <span className="text-xs font-semibold text-gray-400">
-                  {mistakeBadges.length + unansweredNumbers.length} butir
-                </span>
-              </div>
+            {/* Daftar nomor keliru hanya tampil jika pembahasan diizinkan */}
+            {pkgRules.loaded && pkgRules.allowReview && (
+              <div className="pt-2 border-t border-gray-100">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-500" />
+                    {isPureTkpDrilling ? 'Nomor Belum Optimal (Poin <= 3)' : 'Prioritas Nomor Perlu Dibahas'}
+                  </span>
+                  <span className="text-xs font-semibold text-gray-400">
+                    {mistakeBadges.length + unansweredNumbers.length} butir
+                  </span>
+                </div>
 
-              {mistakeBadges.length === 0 && unansweredNumbers.length === 0 ? (
-                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-700 flex items-center gap-2">
-                  <CheckCircle className="w-4 h-4 flex-shrink-0" />
-                  Sempurna! Seluruh butir soal terjawab dengan hasil optimal.
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {mistakeBadges.map((item) => (
-                    <span
-                      key={`m-${item.num}`}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200"
-                    >
-                      <span>No. {item.num}</span>
-                      <span className="text-[10px] font-semibold bg-rose-100 px-1.5 py-0.2 rounded">
-                        {isPureTkpDrilling ? item.detail : `Jawab ${item.detail}`}
+                {mistakeBadges.length === 0 && unansweredNumbers.length === 0 ? (
+                  <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-700 flex items-center gap-2">
+                    <CheckCircle className="w-4 h-4 flex-shrink-0" />
+                    Sempurna! Seluruh butir soal terjawab dengan hasil optimal.
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {mistakeBadges.map((item) => (
+                      <span
+                        key={`m-${item.num}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200"
+                      >
+                        <span>No. {item.num}</span>
+                        <span className="text-[10px] font-semibold bg-rose-100 px-1.5 py-0.2 rounded">
+                          {isPureTkpDrilling ? item.detail : `Jawab ${item.detail}`}
+                        </span>
                       </span>
-                    </span>
-                  ))}
-                  {unansweredNumbers.map((num) => (
-                    <span
-                      key={`u-${num}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-gray-100 text-gray-600 border border-gray-200"
-                    >
-                      <span>No. {num}</span>
-                      <span className="text-[10px] font-medium text-gray-400">(Kosong)</span>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
+                    ))}
+                    {unansweredNumbers.map((num) => (
+                      <span
+                        key={`u-${num}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-gray-100 text-gray-600 border border-gray-200"
+                      >
+                        <span>No. {num}</span>
+                        <span className="text-[10px] font-medium text-gray-400">(Kosong)</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </motion.div>
         )}
 
@@ -640,7 +697,7 @@ export function ExamResults() {
           </motion.div>
         )}
 
-        {/* Grafik Diagnosis Evaluasi Materi */}
+        {/* Grafik Diagnosis Evaluasi Materi (Aman, hanya persentase per bab tanpa kunci) */}
         {showDiagnosticChart && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
@@ -658,7 +715,26 @@ export function ExamResults() {
           transition={{ delay: 0.3 }}
           className="space-y-3 pt-2"
         >
-          {savedResultId ? (
+          {!pkgRules.loaded ? (
+            <div className="w-full py-4 rounded-2xl bg-gray-100 text-gray-400 font-semibold text-center flex items-center justify-center gap-2">
+              <div className="w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full animate-spin" />
+              <div className="text-sm">Memeriksa akses pembahasan...</div>
+            </div>
+          ) : !pkgRules.allowReview ? (
+            <div className="w-full rounded-2xl bg-amber-50 border border-amber-200 p-4 flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center flex-shrink-0 mt-0.5">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-amber-900">
+                  Pembahasan & Kunci Jawaban Dikunci Sementara
+                </p>
+                <p className="text-xs text-amber-800/90 leading-relaxed">
+                  Untuk menjaga sportivitas selama periode Tryout berlangsung, kunci jawaban dan pembahasan belum dibuka. Setelah Tryout resmi berakhir, Anda dapat mengaksesnya melalui menu <strong>Riwayat Pengerjaan</strong> di Dashboard.
+                </p>
+              </div>
+            </div>
+          ) : savedResultId ? (
             <button
               onClick={handleOpenReview}
               className="w-full py-4 rounded-2xl bg-[#10b981] hover:bg-emerald-600 text-white font-bold transition-colors flex items-center justify-center gap-2 text-base shadow-sm"
@@ -676,29 +752,38 @@ export function ExamResults() {
           <div className="flex gap-3">
             <button
               onClick={() => dispatch({ type: 'CLEAR_EXAM' })}
-              className="flex-1 py-3.5 rounded-2xl border border-gray-200 text-gray-600 font-semibold hover:bg-gray-50 transition-colors flex items-center justify-center gap-2"
+              className="flex-1 py-3.5 rounded-2xl border border-gray-200 bg-white text-gray-700 font-semibold hover:bg-gray-50 transition-colors flex items-center justify-center gap-2"
             >
               <ArrowLeft className="w-4 h-4" />
-              Dashboard
+              Kembali ke Dashboard
             </button>
-            <button
-              onClick={() => {
-                setTokenError('');
-                setInputToken('');
-                setIsTokenModalOpen(true);
-              }}
-              className="flex-1 py-3.5 rounded-2xl bg-[#1e3a8a] hover:bg-[#1e40af] text-white font-semibold transition-colors flex items-center justify-center gap-2"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Ulangi
-            </button>
+
+            {pkgRules.loaded && pkgRules.allowRetake && (
+              <button
+                onClick={() => {
+                  setTokenError('');
+                  setInputToken('');
+                  setIsTokenModalOpen(true);
+                }}
+                className="flex-1 py-3.5 rounded-2xl bg-[#1e3a8a] hover:bg-[#1e40af] text-white font-semibold transition-colors flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Ulangi
+              </button>
+            )}
           </div>
+
+          {pkgRules.loaded && !pkgRules.allowRetake && (
+            <p className="text-center text-xs text-gray-400 pt-1">
+              Sesi ini hanya dapat dikerjakan <strong>1 kali</strong> per akun untuk menjaga keadilan peringkat.
+            </p>
+          )}
         </motion.div>
       </div>
 
-      {/* MODAL POP-UP TOKEN ULANGI UJIAN (VERIFIKASI VIA SUPABASE RPC) */}
+      {/* MODAL POP-UP TOKEN ULANGI UJIAN */}
       <AnimatePresence>
-        {isTokenModalOpen && (
+        {isTokenModalOpen && pkgRules.allowRetake && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <motion.div
               initial={{ opacity: 0 }}
