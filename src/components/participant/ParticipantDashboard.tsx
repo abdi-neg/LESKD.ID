@@ -106,13 +106,19 @@ export default function ParticipantDashboard() {
   const [globalSnapshot, setGlobalSnapshot] = useState<any>(null);
   const [loadingGlobal, setLoadingGlobal] = useState(false);
 
-  // Sinkronkan access_groups terbaru dari database (~40 Byte) agar perubahan grup Admin langsung terbaca saat refresh
+  const profileGroupsKey = normalizeGroups(profile?.access_groups).join(',');
+
+  // Sinkronkan dari state profile saat grup berubah di memori
   useEffect(() => {
     if (!profile?.id) return;
-
     if (Array.isArray(profile.access_groups) && profile.access_groups.length > 0) {
       setUserGroups(normalizeGroups(profile.access_groups));
     }
+  }, [profile?.id, profileGroupsKey]);
+
+  // Tarik access_groups terbaru 1x per sesi/refresh agar perubahan grup oleh Admin langsung terbaca
+  useEffect(() => {
+    if (!profile?.id) return;
 
     let isMounted = true;
     (async () => {
@@ -130,14 +136,17 @@ export default function ParticipantDashboard() {
     return () => {
       isMounted = false;
     };
-  }, [profile?.id, profile?.access_groups]);
+  }, [profile?.id]);
 
-  // Akun murni OFFLINE menampilkan tab "Modul Materi" (khusus PDF + Drilling, tanpa Zoom/Rekaman)
-  const isOfflineOnly =
-    userGroups.length > 0 &&
-    userGroups.every((g) => g.startsWith('OFFLINE'));
+  // Klasifikasi tampilan adaptif per segmen grup (mendukung UMUM, MITRA, OFFLINE, ONLINE_B1, ONLINE_B2)
+  const hasOnlineGroup = userGroups.some((g) => g.startsWith('ONLINE'));
+  const hasOfflineGroup = userGroups.some((g) => g.startsWith('OFFLINE'));
+  const isMitraOnly = userGroups.length > 0 && userGroups.every((g) => g === 'MITRA');
+  const isOfflineOnly = hasOfflineGroup && !hasOnlineGroup;
 
-  const activeDashboardTab = searchParams.get('tab') === 'kelas' ? 'kelas' : 'tryout';
+  // Akun murni MITRA dikunci ke tab 'tryout' agar tidak melihat tab Ruang Kelas / promo internal
+  const activeDashboardTab =
+    !isMitraOnly && searchParams.get('tab') === 'kelas' ? 'kelas' : 'tryout';
 
   useEffect(() => {
     if (!profile?.id) return;
@@ -146,7 +155,7 @@ export default function ParticipantDashboard() {
   }, [profile?.id, fetchUserExamHistory]);
 
   const handleSwitchDashboardTab = (nextTab: 'tryout' | 'kelas') => {
-    if (nextTab === 'kelas') {
+    if (nextTab === 'kelas' && !isMitraOnly) {
       setSearchParams({ tab: 'kelas' }, { replace: true });
     } else {
       const nextParams: Record<string, string> = {};
@@ -260,6 +269,12 @@ export default function ParticipantDashboard() {
 
   const isSelectedDrilling = String(selectedExam?.package_type ?? '').toUpperCase() === 'TO_SUBKATEGORI';
 
+  const heroDescription = isMitraOnly
+    ? 'Pantau progres latihan Anda secara real-time. Akses simulasi CAT, peta diagnostik sub-materi, dan pembahasan lengkap langsung dari satu dashboard.'
+    : isOfflineOnly
+      ? 'Pantau progres belajar Anda secara real-time. Akses simulasi CAT, modul materi PDF, dan latihan drilling langsung dari satu dashboard.'
+      : 'Pantau progres belajar Anda secara real-time. Akses simulasi CAT maupun materi, rekaman, & drilling kelas langsung dari satu dashboard.';
+
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-800 antialiased">
       <nav className="bg-slate-900 border-b border-slate-800 py-3.5 px-6 md:px-10 flex items-center justify-between sticky top-0 z-50 shadow-xl shadow-slate-900/20">
@@ -298,9 +313,7 @@ export default function ParticipantDashboard() {
                   Selamat Datang,<br className="hidden sm:block" /> <span className="text-blue-300">{profile?.full_name}</span>
                 </h1>
                 <p className="text-blue-100/90 text-sm md:text-base leading-relaxed max-w-lg">
-                  {isOfflineOnly
-                    ? 'Pantau progres belajar Anda secara real-time. Akses simulasi CAT, modul materi PDF, dan latihan drilling langsung dari satu dashboard.'
-                    : 'Pantau progres belajar Anda secara real-time. Akses simulasi CAT maupun materi, rekaman, & drilling kelas langsung dari satu dashboard.'}
+                  {heroDescription}
                 </p>
               </div>
 
@@ -326,35 +339,37 @@ export default function ParticipantDashboard() {
             </div>
           </section>
 
-          {/* NAVIGASI TAB UTAMA (Adaptif: "Modul Materi" untuk OFFLINE, "Ruang Kelas" untuk ONLINE/UMUM) */}
-          <div className="bg-white p-1.5 rounded-2xl border border-slate-200/80 shadow-sm grid grid-cols-2 sm:inline-grid sm:w-auto gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleSwitchDashboardTab('tryout')}
-              className={`flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-                activeDashboardTab === 'tryout'
-                  ? 'bg-[#1e3a8a] text-white shadow-md shadow-blue-900/20'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <ClipboardList className="w-4 h-4" />
-              <span>Simulasi &amp; Tryout</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSwitchDashboardTab('kelas')}
-              className={`flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-                activeDashboardTab === 'kelas'
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/20'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {isOfflineOnly ? <BookOpen className="w-4 h-4" /> : <Video className="w-4 h-4" />}
-              <span>{isOfflineOnly ? 'Modul Materi' : 'Ruang Kelas'}</span>
-            </button>
-          </div>
+          {/* NAVIGASI TAB UTAMA (Disembunyikan untuk akun murni MITRA) */}
+          {!isMitraOnly && (
+            <div className="bg-white p-1.5 rounded-2xl border border-slate-200/80 shadow-sm grid grid-cols-2 sm:inline-grid sm:w-auto gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSwitchDashboardTab('tryout')}
+                className={`flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+                  activeDashboardTab === 'tryout'
+                    ? 'bg-[#1e3a8a] text-white shadow-md shadow-blue-900/20'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+                <span>Simulasi &amp; Tryout</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchDashboardTab('kelas')}
+                className={`flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+                  activeDashboardTab === 'kelas'
+                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/20'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {isOfflineOnly ? <BookOpen className="w-4 h-4" /> : <Video className="w-4 h-4" />}
+                <span>{isOfflineOnly ? 'Modul Materi' : 'Ruang Kelas'}</span>
+              </button>
+            </div>
+          )}
 
-          {activeDashboardTab === 'kelas' ? (
+          {activeDashboardTab === 'kelas' && !isMitraOnly ? (
             <section className="pt-1">
               <ClassroomSection userGroups={userGroups} isOfflineOnly={isOfflineOnly} />
             </section>
