@@ -17,10 +17,12 @@ import {
   Percent,
   Trophy,
   ZoomIn,
-  X
+  X,
+  Lock
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
+import { supabase } from '../../lib/supabase';
 import DiagnosticReport from './DiagnosticReport';
 import MathText from '../common/MathText';
 
@@ -29,6 +31,7 @@ const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
 const IMAGE_EXTENSIONS = ['.jpeg', '.jpg', '.gif', '.png', '.webp', '.svg', '.avif'];
 
 interface ReviewMeta {
+  package_id?: string | null;
   user_name?: string;
   package_name?: string;
   package_type?: string;
@@ -75,7 +78,6 @@ function renderTextWithImages(
   if (!text) return null;
   if (typeof text !== 'string') return text;
 
-  // Hanya bersihkan tag HTML asli agar tanda pertidaksamaan matematika (< dan >) tidak terhapus
   const cleanText = text.replace(/<\/?[a-z][a-z0-9-]*(?:\s[^>]*)?>/gi, '').trim();
   const urlRegex = /(https?:\/\/[^\s]+)/g;
   const parts = cleanText.split(urlRegex);
@@ -408,6 +410,7 @@ function QuestionCard({ question, answer, displayNumber, forceExpand, anchorId, 
 function extractMetaFromRow(row: any): ReviewMeta | null {
   if (!row || typeof row !== 'object') return null;
   const hasAnyMeta =
+    row.package_id !== undefined ||
     row.duration_seconds !== undefined ||
     row.total_score !== undefined ||
     row.package_name !== undefined ||
@@ -415,6 +418,7 @@ function extractMetaFromRow(row: any): ReviewMeta | null {
   if (!hasAnyMeta) return null;
 
   return {
+    package_id: row.package_id ?? null,
     user_name: row.user_name,
     package_name: row.package_name,
     package_type: row.package_type,
@@ -437,6 +441,11 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
 
   const userRole = (state as any)?.profile?.role?.toLowerCase() ?? 'participant';
   const isAdmin = userRole !== 'participant';
+
+  const [reviewAccessState, setReviewAccessState] = useState<'checking' | 'allowed' | 'locked'>(() =>
+    isAdmin ? 'allowed' : 'checking'
+  );
+  const [lockedPackageName, setLockedPackageName] = useState<string>('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
@@ -473,13 +482,13 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [zoomImage]);
 
-  // Bangun metadata dari sesi memori aktif (saat langsung klik Pembahasan dari ExamResults)
   const memoryMeta: ReviewMeta | null = (() => {
     if (!examSession || memoryQuestions.length === 0) return null;
     const endMs = examSession.completedAt ? new Date(examSession.completedAt).getTime() : Date.now();
     const startMs = examSession.startedAt ? new Date(examSession.startedAt).getTime() : endMs;
     const durSec = Math.max(1, Math.floor((endMs - startMs) / 1000));
     return {
+      package_id: examSession.packageId ?? null,
       user_name: examSession.userName ?? state.profile?.full_name,
       package_name: examSession.packageName,
       package_type: examSession.packageType ?? examSession.examType,
@@ -493,21 +502,95 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     };
   })();
 
-  // Cari metadata cadangan dari daftar examHistory yang sudah ada di memori (0 egress)
   const historyMatchMeta: ReviewMeta | null = (() => {
     if (!resolvedResultId || !Array.isArray(examHistory)) return null;
     const found = examHistory.find((item) => String(item.id) === String(resolvedResultId));
     return found ? extractMetaFromRow(found) : null;
   })();
 
-  // 1. Kunci ID tinjauan ke URL (?id=...) & localStorage agar aman saat di-refresh dari menu Admin maupun Peserta
+  // 0. PENJAGA GERBANG ANTI-BYPASS: cek allow_review paket SEBELUM mengunduh review_snapshot
+  useEffect(() => {
+    if (isAdmin) {
+      setReviewAccessState('allowed');
+      return;
+    }
+
+    let isMounted = true;
+    setReviewAccessState('checking');
+
+    (async () => {
+      try {
+        let targetPkgId: string | null =
+          examSession?.packageId ?? historyMatchMeta?.package_id ?? null;
+        let pkgTitle: string =
+          examSession?.packageName ?? historyMatchMeta?.package_name ?? '';
+
+        if (!targetPkgId && resolvedResultId) {
+          const { data: resRow } = await supabase
+            .from('exam_results')
+            .select('package_id, package_name')
+            .eq('id', resolvedResultId)
+            .maybeSingle();
+
+          if (!isMounted) return;
+          targetPkgId = resRow?.package_id ?? null;
+          if (!pkgTitle && resRow?.package_name) pkgTitle = resRow.package_name;
+        }
+
+        if (!targetPkgId) {
+          if (isMounted) setReviewAccessState('allowed');
+          return;
+        }
+
+        const { data: pkgRow, error: pkgErr } = await supabase
+          .from('exam_packages')
+          .select('name, allow_review')
+          .eq('id', targetPkgId)
+          .maybeSingle();
+
+        if (!isMounted) return;
+
+        if (pkgErr) {
+          console.error('Gagal memeriksa status kunci pembahasan:', pkgErr);
+          setReviewAccessState('allowed');
+          return;
+        }
+
+        if (pkgRow?.allow_review === false) {
+          setLockedPackageName(pkgRow.name || pkgTitle || 'Paket Tryout');
+          // Bersihkan sisa cache sessionStorage jika ada agar tidak tersimpan di browser
+          try {
+            if (resolvedResultId) {
+              sessionStorage.removeItem(`leskd_review_cache_${resolvedResultId}`);
+            }
+            sessionStorage.removeItem('leskd_review_fallback');
+          } catch {
+            // Abaikan
+          }
+          setReviewAccessState('locked');
+          return;
+        }
+
+        setReviewAccessState('allowed');
+      } catch (err) {
+        console.error('Error cek izin pembahasan:', err);
+        if (isMounted) setReviewAccessState('allowed');
+      }
+    })();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isAdmin, resolvedResultId, examSession?.packageId, historyMatchMeta?.package_id]);
+
+  // 1. Kunci ID tinjauan ke URL (?id=...) & localStorage
   useEffect(() => {
     if (!resolvedResultId) return;
     const idStr = String(resolvedResultId);
     try {
       localStorage.setItem('leskd_saved_review_id', idStr);
     } catch {
-      // Abaikan jika storage dibatasi
+      // Abaikan
     }
     const currentParams = new URLSearchParams(location.search);
     if (currentParams.get('id') !== idStr) {
@@ -516,8 +599,9 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     }
   }, [resolvedResultId, location.pathname, location.search, navigate]);
 
-  // 2. Simpan cadangan ke sessionStorage jika data datang dari memori state (0 Byte egress saat refresh)
+  // 2. Simpan cadangan ke sessionStorage HANYA jika akses pembahasan diizinkan
   useEffect(() => {
+    if (reviewAccessState !== 'allowed') return;
     if (memoryQuestions.length === 0) return;
     const cacheKey = resolvedResultId ? `leskd_review_cache_${resolvedResultId}` : 'leskd_review_fallback';
     try {
@@ -526,12 +610,14 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
         JSON.stringify({ questions: memoryQuestions, answers: memoryAnswers, meta: memoryMeta })
       );
     } catch {
-      // Abaikan jika kapasitas penuh
+      // Abaikan
     }
-  }, [memoryQuestions, memoryAnswers, resolvedResultId]);
+  }, [reviewAccessState, memoryQuestions, memoryAnswers, resolvedResultId]);
 
-  // 3. Muat data + metadata evaluasi dari sessionStorage dulu, baru tarik dari Supabase 1x jika belum lengkap
+  // 3. Muat data + metadata evaluasi HANYA setelah reviewAccessState === 'allowed' (0 Byte bocor saat terkunci)
   useEffect(() => {
+    if (reviewAccessState !== 'allowed') return;
+
     const hasPropQuestions = Boolean(propQuestions && propQuestions.length > 0);
     if (hasPropQuestions ? true : memoryQuestions.length > 0) {
       return;
@@ -560,7 +646,6 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
         sessionStorage.removeItem(cacheKey);
       }
 
-      // Jika sudah lengkap dari cache (atau meta sudah ada di examHistory), tidak perlu tarik DB lagi
       if (loadedFromCache && (cacheHasMeta || Boolean(historyMatchMeta))) {
         return;
       }
@@ -626,7 +711,86 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     }
 
     loadLazySnapshot();
-  }, [resolvedResultId, propQuestions?.length, memoryQuestions.length, Boolean(historyMatchMeta)]);
+  }, [reviewAccessState, resolvedResultId, propQuestions?.length, memoryQuestions.length, Boolean(historyMatchMeta)]);
+
+  const handleGoBack = () => {
+    try {
+      localStorage.removeItem('leskd_saved_review_id');
+      sessionStorage.removeItem('leskd_review_fallback');
+    } catch {
+      // Abaikan
+    }
+
+    if ((state as any)?.reviewResultId) {
+      dispatch({ type: 'DELETE_EXAM_RESULT', payload: (state as any).reviewResultId });
+    }
+
+    if (isAdmin) {
+      dispatch({ type: 'SET_VIEW', payload: 'admin-dashboard' });
+      navigate('/admin/results', { replace: true });
+    } else if ((state as any)?.examSession) {
+      dispatch({ type: 'SET_VIEW', payload: 'exam-results' });
+      navigate('/exam/results', { replace: true });
+    } else {
+      dispatch({ type: 'SET_VIEW', payload: 'participant-dashboard' });
+      navigate('/dashboard', { replace: true });
+    }
+  };
+
+  // Tampilan saat memeriksa izin pembahasan (peserta tidak pernah melihat kilasan soal)
+  if (reviewAccessState === 'checking') {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16">
+        <div className="bg-white rounded-3xl border border-gray-100 shadow-sm p-10 text-center flex flex-col items-center gap-3">
+          <Loader2 className="w-8 h-8 text-[#1e3a8a] animate-spin" />
+          <p className="text-sm font-semibold text-gray-600">Memeriksa akses pembahasan...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Tampilan blokir total jika pembahasan paket sedang dikunci oleh Admin
+  if (reviewAccessState === 'locked') {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-12">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-white rounded-3xl border border-amber-200 shadow-sm p-8 text-center space-y-5"
+        >
+          <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+            <Lock className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-2">
+            <span className="inline-block text-[11px] font-extrabold uppercase tracking-widest px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+              Mode Tryout Aktif
+            </span>
+            <h1 className="text-xl font-extrabold text-gray-900">
+              Pembahasan & Kunci Jawaban Dikunci Sementara
+            </h1>
+            {lockedPackageName && (
+              <p className="text-xs font-bold text-[#1e3a8a]">{lockedPackageName}</p>
+            )}
+            <p className="text-sm text-gray-600 leading-relaxed pt-1">
+              Untuk menjaga sportivitas selama periode pengerjaan berlangsung, kunci jawaban dan pembahasan lengkap belum dapat diakses. Setelah Tryout resmi berakhir, Anda dapat membukanya kembali dari menu <strong>Riwayat Pengerjaan</strong>.
+            </p>
+          </div>
+
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={handleGoBack}
+              className="w-full sm:w-auto px-6 py-3 rounded-2xl bg-[#1e3a8a] hover:bg-[#1e40af] text-white font-bold text-sm transition-colors inline-flex items-center justify-center gap-2 shadow-sm"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Kembali ke Dashboard
+            </button>
+          </div>
+        </motion.div>
+      </div>
+    );
+  }
 
   const rawQuestions = propQuestions && propQuestions.length > 0
     ? propQuestions
@@ -672,7 +836,6 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     return String(selected).toUpperCase() !== String(correctAns).toUpperCase();
   };
 
-  // Hitung metrik evaluasi taktis & kecepatan pengerjaan permanen
   const stats = (() => {
     let totalScore = 0;
     let correctCount = 0;
@@ -834,30 +997,6 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
     }, 80);
   };
 
-  const handleGoBack = () => {
-    try {
-      localStorage.removeItem('leskd_saved_review_id');
-      sessionStorage.removeItem('leskd_review_fallback');
-    } catch {
-      // Abaikan
-    }
-
-    if ((state as any)?.reviewResultId) {
-      dispatch({ type: 'DELETE_EXAM_RESULT', payload: (state as any).reviewResultId });
-    }
-
-    if (isAdmin) {
-      dispatch({ type: 'SET_VIEW', payload: 'admin-dashboard' });
-      navigate('/admin/results', { replace: true });
-    } else if ((state as any)?.examSession) {
-      dispatch({ type: 'SET_VIEW', payload: 'exam-results' });
-      navigate('/exam/results', { replace: true });
-    } else {
-      dispatch({ type: 'SET_VIEW', payload: 'participant-dashboard' });
-      navigate('/dashboard', { replace: true });
-    }
-  };
-
   return (
     <div className="space-y-6 max-w-4xl mx-auto px-2 py-4">
       <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-gray-100 shadow-sm gap-3">
@@ -910,7 +1049,6 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
             )}
           </div>
 
-          {/* 4 Metrik Inti (Responsive 2x2 di HP, 4 kolom di Desktop) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="rounded-2xl bg-blue-50/70 border border-blue-100 p-3.5 text-center">
               <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-[#1e3a8a] uppercase tracking-wider mb-1">
@@ -939,7 +1077,7 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
               <p className={`text-xl font-extrabold ${paceEvaluation ? paceEvaluation.textClass : 'text-gray-700'}`}>
                 {avgSecondsPerQuestion !== null ? `${avgSecondsPerQuestion}d/soal` : '-'}
               </p>
-              <p className="text-[11px] text-gray-500">Target BKN &le; 54d</p>
+              <p className="text-[11px] text-gray-500">Target BKN ≤ 54d</p>
             </div>
 
             <div className="rounded-2xl bg-rose-50/60 border border-rose-100 p-3.5 text-center">
@@ -955,7 +1093,6 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
             </div>
           </div>
 
-          {/* 2 Kartu Analisis: Penguasaan Bab & Ritme CAT BKN */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className={`rounded-2xl border p-4 ${masteryEvaluation.borderClass}`}>
               <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
@@ -996,7 +1133,6 @@ export function ExamReview({ questions: propQuestions, answers: propAnswers }: a
             </div>
           </div>
 
-          {/* Lencana Pintas: Prioritas Nomor Perlu Dibahas (Klik untuk langsung lompat ke soal) */}
           <div className="pt-3 border-t border-gray-100">
             <div className="flex items-center justify-between mb-2.5 gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
