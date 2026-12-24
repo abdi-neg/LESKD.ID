@@ -21,7 +21,11 @@ import {
   Clock,
   Target,
   Lock,
-  Tag
+  Tag,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  ShieldCheck
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -107,6 +111,8 @@ const emptyForm = {
   duration_minutes: EXAM_CONFIGS.FULL.timeMinutes,
   target_groups: ['SEMUA'] as PackageTargetGroup[],
   is_teaser: false,
+  allow_review: true,
+  allow_retake: true,
 };
 
 const CATEGORY_GROUPS: {
@@ -133,6 +139,7 @@ interface PackageCategoryListProps {
   copyToken: (pkg: ExamPackage) => void;
   updateToken: (pkg: ExamPackage, token: string) => void;
   toggleActive: (pkg: ExamPackage) => void;
+  toggleAllowReview: (pkg: ExamPackage) => void;
   startEdit: (pkg: ExamPackage) => void;
   setDeleteId: (id: string) => void;
 }
@@ -144,6 +151,7 @@ function PackageCategoryList({
   copyToken,
   updateToken,
   toggleActive,
+  toggleAllowReview,
   startEdit,
   setDeleteId
 }: PackageCategoryListProps) {
@@ -206,6 +214,8 @@ function PackageCategoryList({
                       const counts = perPkgCounts[pkg.id] ?? { TIU: 0, TWK: 0, TKP: 0 };
                       const totalActualQuestions = counts.TIU + counts.TWK + counts.TKP;
                       const pkgTargets = getPkgTargetGroups(pkg);
+                      const isReviewAllowed = pkg.allow_review !== false;
+                      const isRetakeAllowed = pkg.allow_retake !== false;
 
                       const examType = normType === 'MINI_TIU'
                         ? 'TIU'
@@ -241,6 +251,16 @@ function PackageCategoryList({
                                     </span>
                                   );
                                 })}
+                                {!isReviewAllowed && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                                    <EyeOff className="w-2.5 h-2.5" /> Pembahasan Terkunci
+                                  </span>
+                                )}
+                                {!isRetakeAllowed && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                                    <ShieldCheck className="w-2.5 h-2.5" /> 1x Pengerjaan
+                                  </span>
+                                )}
                                 {pkg.is_teaser && (
                                   <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
                                     <Lock className="w-2.5 h-2.5" /> Teaser Umum
@@ -275,7 +295,7 @@ function PackageCategoryList({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <div className="flex items-center gap-1.5 flex-shrink-0 flex-wrap justify-end">
                               <button
                                 onClick={() => navigate(`/admin/pembahasan-kelas/${pkg.id}`)}
                                 className="flex items-center gap-1.5 px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition-colors border border-indigo-100 shadow-sm"
@@ -283,6 +303,21 @@ function PackageCategoryList({
                               >
                                 <MonitorPlay className="w-3.5 h-3.5" />
                                 <span className="text-xs font-bold hidden sm:block">Bahas Kelas</span>
+                              </button>
+                              <button
+                                onClick={() => toggleAllowReview(pkg)}
+                                className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                                  isReviewAllowed
+                                    ? 'bg-sky-50 hover:bg-sky-100 text-sky-600'
+                                    : 'bg-rose-50 hover:bg-rose-100 text-rose-600'
+                                }`}
+                                title={
+                                  isReviewAllowed
+                                    ? 'Pembahasan Terbuka — Klik untuk mengunci pembahasan peserta'
+                                    : 'Pembahasan Terkunci — Klik untuk membuka pembahasan bagi seluruh peserta'
+                                }
+                              >
+                                {isReviewAllowed ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                               </button>
                               <button
                                 onClick={() => toggleActive(pkg)}
@@ -327,7 +362,6 @@ export default function PackageManager() {
 
   async function load() {
     try {
-      // Tarik daftar paket (termasuk token) & statistik jumlah soal secara PARALEL (1x perjalanan jaringan)
       const [pkgRes, statsRes] = await Promise.all([
         supabase.rpc('get_admin_exam_packages'),
         supabase.rpc('get_admin_package_stats'),
@@ -407,6 +441,8 @@ export default function PackageManager() {
       auto_refresh_token: false,
       target_groups: form.target_groups.length > 0 ? form.target_groups : ['SEMUA'],
       is_teaser: openToUmum ? false : form.is_teaser,
+      allow_review: form.allow_review,
+      allow_retake: form.allow_retake,
       created_by: state.profile?.id,
       token_updated_at: new Date().toISOString(),
     };
@@ -440,6 +476,8 @@ export default function PackageManager() {
       duration_minutes: pkg.duration_minutes ? pkg.duration_minutes : defaultDuration,
       target_groups: getPkgTargetGroups(pkg),
       is_teaser: Boolean(pkg.is_teaser),
+      allow_review: pkg.allow_review !== false,
+      allow_retake: pkg.allow_retake !== false,
     });
     setEditId(pkg.id);
     setShowForm(true);
@@ -468,6 +506,29 @@ export default function PackageManager() {
       .eq('id', pkg.id);
     if (error) {
       console.error('Gagal mengubah status paket:', error);
+      load();
+    }
+  }
+
+  async function toggleAllowReview(pkg: ExamPackage) {
+    const currentAllowed = pkg.allow_review !== false;
+    const nextAllowed = !currentAllowed;
+
+    const actionMsg = nextAllowed
+      ? `Buka kunci pembahasan untuk paket "${pkg.name}"? Seluruh peserta yang sudah selesai akan langsung bisa melihat kunci jawaban & pembahasan di Riwayat Pengerjaan.`
+      : `Kunci sementara pembahasan untuk paket "${pkg.name}"? Peserta tidak akan bisa melihat kunci jawaban sampai Anda membukanya kembali.`;
+
+    if (!window.confirm(actionMsg)) return;
+
+    setPackages((prev) => prev.map((p) => (p.id === pkg.id ? { ...p, allow_review: nextAllowed } : p)));
+
+    const { error } = await supabase
+      .from('exam_packages')
+      .update({ allow_review: nextAllowed })
+      .eq('id', pkg.id);
+
+    if (error) {
+      console.error('Gagal mengubah status kunci pembahasan:', error);
       load();
     }
   }
@@ -541,7 +602,7 @@ export default function PackageManager() {
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                     required
-                    placeholder="Contoh: Drilling TWK - Nasionalisme"
+                    placeholder="Contoh: Tryout Akbar Gratis Pra-Batch 2"
                     className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a]"
                   />
                 </div>
@@ -629,7 +690,6 @@ export default function PackageManager() {
                   </p>
                 </div>
 
-                {/* Opsi Teaser Terkunci (hanya muncul jika paket eksklusif kelas berbayar) */}
                 {!isFormOpenToUmum && (
                   <div className="pt-3 border-t border-slate-200/80">
                     <label className="flex items-center gap-3 cursor-pointer">
@@ -653,6 +713,63 @@ export default function PackageManager() {
                     </label>
                   </div>
                 )}
+              </div>
+
+              {/* Pengaturan Keamanan Event / Tryout Akbar */}
+              <div className="bg-blue-50/50 border border-blue-100 rounded-2xl p-4 mb-4 space-y-3">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-[#1e3a8a] flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4" /> Pengaturan Keamanan & Mode Event (Tryout Akbar)
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="bg-white border border-gray-100 rounded-xl px-4 py-3">
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, allow_review: !form.allow_review })}
+                        className="mt-0.5 flex-shrink-0"
+                      >
+                        {form.allow_review
+                          ? <ToggleRight className="w-8 h-8 text-[#10b981]" />
+                          : <ToggleLeft className="w-8 h-8 text-rose-400" />}
+                      </button>
+                      <div>
+                        <p className="text-sm font-semibold text-gray-800 flex items-center gap-1.5">
+                          {form.allow_review
+                            ? <Eye className="w-3.5 h-3.5 text-emerald-600" />
+                            : <EyeOff className="w-3.5 h-3.5 text-rose-500" />}
+                          Izinkan Pembahasan
+                        </p>
+                        <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
+                          Matikan selama Tryout Akbar agar kunci tidak bocor. Nyalakan kembali setelah acara ditutup.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="bg-white border border-gray-100 rounded-xl px-4 py-3">
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, allow_retake: !form.allow_retake })}
+                        className="mt-0.5 flex-shrink-0"
+                      >
+                        {form.allow_retake
+                          ? <ToggleRight className="w-8 h-8 text-[#10b981]" />
+                          : <ToggleLeft className="w-8 h-8 text-purple-400" />}
+                      </button>
+                      <div>
+                        <p className="text-sm font-semibold text-gray-800 flex items-center gap-1.5">
+                          <RotateCcw className="w-3.5 h-3.5 text-indigo-600" />
+                          Izinkan Pengerjaan Berulang
+                        </p>
+                        <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
+                          Matikan khusus Tryout Akbar agar setiap akun peserta hanya bisa mengerjakan 1 kali.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5 items-end">
@@ -730,6 +847,7 @@ export default function PackageManager() {
           copyToken={copyToken}
           updateToken={updateToken}
           toggleActive={toggleActive}
+          toggleAllowReview={toggleAllowReview}
           startEdit={startEdit}
           setDeleteId={setDeleteId}
         />
