@@ -5,7 +5,7 @@ export type AnswerOption = 'A' | 'B' | 'C' | 'D' | 'E';
 export type UserRole = 'participant' | 'admin' | 'super_admin';
 export type SessionStatus = 'in_progress' | 'completed';
 
-export type AccessGroup = 'UMUM' | 'OFFLINE' | 'ONLINE_B1';
+export type AccessGroup = 'UMUM' | 'MITRA' | 'OFFLINE' | 'ONLINE_B1' | 'ONLINE_B2';
 export type PackageTargetGroup = 'SEMUA' | AccessGroup;
 
 export const USER_GROUP_OPTIONS: {
@@ -17,10 +17,17 @@ export const USER_GROUP_OPTIONS: {
 }[] = [
   {
     id: 'UMUM',
-    label: 'Umum / Tryout',
+    label: 'Umum / Tryout Akbar',
     shortLabel: 'Umum',
     badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
     activeBtnClass: 'bg-slate-700 text-white border-slate-700',
+  },
+  {
+    id: 'MITRA',
+    label: 'Bimbel Mitra',
+    shortLabel: 'Mitra',
+    badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+    activeBtnClass: 'bg-violet-600 text-white border-violet-600',
   },
   {
     id: 'OFFLINE',
@@ -35,6 +42,13 @@ export const USER_GROUP_OPTIONS: {
     shortLabel: 'Online B1',
     badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
     activeBtnClass: 'bg-indigo-600 text-white border-indigo-600',
+  },
+  {
+    id: 'ONLINE_B2',
+    label: 'Kelas Online Batch 2',
+    shortLabel: 'Online B2',
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+    activeBtnClass: 'bg-sky-600 text-white border-sky-600',
   },
 ];
 
