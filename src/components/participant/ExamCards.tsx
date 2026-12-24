@@ -16,7 +16,8 @@ import {
   CheckCircle2,
   MessageCircle,
   X,
-  GraduationCap
+  GraduationCap,
+  ShieldCheck
 } from 'lucide-react';
 import { useApp, packageTypeToExamType } from '../../context/AppContext';
 import { ExamPackage, PackageType, USER_GROUP_OPTIONS } from '../../types';
@@ -28,7 +29,7 @@ const ADMIN_WHATSAPP = '628175201122';
 
 // Hanya ambil kolom publik yang aman ke browser peserta (TANPA kolom token)
 const SAFE_PACKAGE_COLUMNS =
-  'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, created_at';
+  'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, allow_review, allow_retake, created_at';
 
 type FilterTab = 'ALL' | 'FULL' | 'MINI' | 'DRILLING';
 
@@ -116,6 +117,7 @@ export default function ExamCards() {
   const { state, startExam } = useApp();
   const [packages, setPackages] = useState<ExamPackage[]>([]);
   const [teaserPackages, setTeaserPackages] = useState<TeaserPackage[]>([]);
+  const [completedPackageIds, setCompletedPackageIds] = useState<Set<string>>(new Set());
   const [userGroups, setUserGroups] = useState<string[]>(['UMUM']);
   const [activeFilter, setActiveFilter] = useState<FilterTab>('ALL');
   const [loading, setLoading] = useState(true);
@@ -127,7 +129,6 @@ export default function ExamCards() {
   const latestRequestRef = useRef(0);
 
   async function loadPackages(isManualRefresh = false) {
-    // Tahan kueri hingga profile.id siap agar tidak pernah menembak fallback ['UMUM'] lebih dulu
     if (!state.profile?.id) return;
 
     const requestId = ++latestRequestRef.current;
@@ -156,7 +157,6 @@ export default function ExamCards() {
         resolvedGroups = profData.access_groups;
       }
 
-      // Normalisasi huruf kapital & hapus spasi berlebih
       const normalizedGroups = Array.from(
         new Set(
           resolvedGroups
@@ -166,11 +166,10 @@ export default function ExamCards() {
       );
       const finalGroups = normalizedGroups.length > 0 ? normalizedGroups : ['UMUM'];
 
-      // Abaikan hasil jika sudah ada permintaan yang lebih baru (anti race condition)
       if (requestId !== latestRequestRef.current) return;
       setUserGroups(finalGroups);
 
-      // 2. Tarik paket aktif sesuai grup peserta atau bertarget 'SEMUA' (diurutkan dari terbaru)
+      // 2. Tarik paket aktif sesuai grup peserta atau bertarget 'SEMUA'
       const allowedTargets = Array.from(new Set([...finalGroups, 'SEMUA']));
       const { data: openData, error: openError } = await supabase
         .from('exam_packages')
@@ -188,7 +187,37 @@ export default function ExamCards() {
       const openList = (openData ?? []) as unknown as ExamPackage[];
       setPackages(openList);
 
-      // 3. Khusus peserta murni 'UMUM', tarik maksimal 2 paket teaser terkunci (tanpa kolom token)
+      // 2b. Khusus paket yang hanya boleh 1x pengerjaan (allow_retake === false),
+      //     cek ringan (~50 Byte) paket mana yang sudah diselesaikan akun peserta ini
+      const singleAttemptIds = openList
+        .filter((p) => p.allow_retake === false)
+        .map((p) => p.id);
+
+      if (singleAttemptIds.length > 0) {
+        const { data: doneData, error: doneError } = await supabase
+          .from('exam_results')
+          .select('package_id')
+          .eq('participant_id', state.profile.id)
+          .in('package_id', singleAttemptIds)
+          .in('status', ['completed', 'selesai']);
+
+        if (requestId !== latestRequestRef.current) return;
+
+        if (doneError) {
+          console.error('Gagal memeriksa riwayat pengerjaan paket 1x:', doneError);
+        } else {
+          const doneSet = new Set(
+            (doneData ?? [])
+              .map((row: any) => row?.package_id)
+              .filter((id: any): id is string => Boolean(id))
+          );
+          setCompletedPackageIds(doneSet);
+        }
+      } else {
+        setCompletedPackageIds(new Set());
+      }
+
+      // 3. Khusus peserta murni 'UMUM', tarik maksimal 2 paket teaser terkunci
       const isUmumOnly = finalGroups.every((g) => g === 'UMUM');
       if (isUmumOnly) {
         const { data: teaserData, error: teaserError } = await supabase
@@ -228,7 +257,6 @@ export default function ExamCards() {
     loadPackages(false);
   }, [state.profile?.id]);
 
-  // Pengelompokan rak & tombol filter otomatis
   const grouped = useMemo(() => {
     const full = packages.filter((p) => getPackageBucket(p.package_type) === 'FULL');
     const mini = packages.filter((p) => getPackageBucket(p.package_type) === 'MINI');
@@ -266,6 +294,10 @@ export default function ExamCards() {
 
   async function handleTokenSuccess() {
     if (!selectedPkg) return;
+    if (selectedPkg.allow_retake === false && completedPackageIds.has(selectedPkg.id)) {
+      setSelectedPkg(null);
+      return;
+    }
     setStarting(true);
     const examType = packageTypeToExamType(selectedPkg.package_type as PackageType);
     await startExam(examType, selectedPkg);
@@ -291,36 +323,50 @@ export default function ExamCards() {
       pkg.duration_minutes || (normalizedType === 'TO_SUBKATEGORI' ? 25 : config.timeMinutes);
     const showNewBadge = isNewPackage(pkg.created_at);
 
+    const isSingleAttempt = pkg.allow_retake === false;
+    const isCompletedLocked = isSingleAttempt && completedPackageIds.has(pkg.id);
+
     return (
       <motion.div
         key={pkg.id}
         initial={{ opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: Math.min(index * 0.04, 0.25) }}
-        whileHover={{ y: -3 }}
-        onClick={() => setSelectedPkg(pkg)}
-        className={`group bg-white rounded-2xl border shadow-sm hover:shadow-md overflow-hidden cursor-pointer flex flex-col justify-between transition-all ${
-          meta.isFlagship
-            ? 'border-[#1e3a8a]/25 hover:border-[#1e3a8a]/50'
-            : 'border-slate-200/80 hover:border-[#1e3a8a]/35'
+        whileHover={isCompletedLocked ? undefined : { y: -3 }}
+        onClick={() => {
+          if (!isCompletedLocked) {
+            setSelectedPkg(pkg);
+          }
+        }}
+        className={`group bg-white rounded-2xl border overflow-hidden flex flex-col justify-between transition-all ${
+          isCompletedLocked
+            ? 'border-emerald-200/90 bg-emerald-50/15 cursor-default shadow-sm'
+            : meta.isFlagship
+              ? 'border-[#1e3a8a]/25 hover:border-[#1e3a8a]/50 cursor-pointer shadow-sm hover:shadow-md'
+              : 'border-slate-200/80 hover:border-[#1e3a8a]/35 cursor-pointer shadow-sm hover:shadow-md'
         }`}
       >
-        {/* Garis aksen tipis di atas kartu */}
-        <div className={`h-1.5 w-full ${meta.topAccent}`} />
+        <div className={`h-1.5 w-full ${isCompletedLocked ? 'bg-emerald-500' : meta.topAccent}`} />
 
         <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
           <div className="space-y-3">
-            {/* Baris Lencana Atas */}
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${meta.iconBox}`}>
-                  <meta.icon className="w-5 h-5" />
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                  isCompletedLocked ? 'bg-emerald-100 text-emerald-700' : meta.iconBox
+                }`}>
+                  {isCompletedLocked ? <CheckCircle2 className="w-5 h-5" /> : <meta.icon className="w-5 h-5" />}
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${meta.badgeClass}`}>
                     {meta.label}
                   </span>
-                  {showNewBadge && (
+                  {isSingleAttempt && !isCompletedLocked && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                      <ShieldCheck className="w-2.5 h-2.5" /> 1x Saja
+                    </span>
+                  )}
+                  {showNewBadge && !isCompletedLocked && (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                       Baru
                     </span>
@@ -328,14 +374,21 @@ export default function ExamCards() {
                 </div>
               </div>
 
-              <span className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-50 text-slate-500 border border-slate-200/80 flex items-center gap-1 flex-shrink-0">
-                <Key className="w-3 h-3 text-slate-400" /> Token
-              </span>
+              {isCompletedLocked ? (
+                <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1 flex-shrink-0">
+                  <CheckCircle2 className="w-3 h-3" /> Selesai
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-50 text-slate-500 border border-slate-200/80 flex items-center gap-1 flex-shrink-0">
+                  <Key className="w-3 h-3 text-slate-400" /> Token
+                </span>
+              )}
             </div>
 
-            {/* Judul & Deskripsi */}
             <div>
-              <h4 className="font-bold text-slate-900 text-base leading-snug group-hover:text-[#1e3a8a] transition-colors">
+              <h4 className={`font-bold text-slate-900 text-base leading-snug transition-colors ${
+                isCompletedLocked ? '' : 'group-hover:text-[#1e3a8a]'
+              }`}>
                 {pkg.name}
               </h4>
               <p className="text-slate-500 text-xs leading-relaxed mt-1.5 line-clamp-2">
@@ -344,7 +397,6 @@ export default function ExamCards() {
             </div>
           </div>
 
-          {/* Info Soal/Durasi & Tombol Aksi */}
           <div className="space-y-3.5 pt-2 border-t border-slate-100">
             <div className="flex items-center gap-4 text-xs text-slate-500 font-medium">
               <span className="flex items-center gap-1.5">
@@ -357,18 +409,34 @@ export default function ExamCards() {
               </span>
             </div>
 
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.98 }}
-              className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                meta.isFlagship
-                  ? 'bg-[#1e3a8a] text-white group-hover:bg-[#152961] shadow-sm'
-                  : 'bg-blue-50/70 text-[#1e3a8a] border border-blue-200/80 group-hover:bg-[#1e3a8a] group-hover:text-white group-hover:border-[#1e3a8a]'
-              }`}
-            >
-              <span>Mulai & Masukkan Token</span>
-              <ChevronRight className="w-4 h-4" />
-            </motion.button>
+            {isCompletedLocked ? (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  disabled
+                  className="w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-not-allowed"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Sudah Selesai Dikerjakan (1x)</span>
+                </button>
+                <p className="text-[11px] text-center text-slate-400">
+                  Lihat skor Anda pada menu <strong>Riwayat Pengerjaan</strong> di bawah.
+                </p>
+              </div>
+            ) : (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.98 }}
+                className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                  meta.isFlagship
+                    ? 'bg-[#1e3a8a] text-white group-hover:bg-[#152961] shadow-sm'
+                    : 'bg-blue-50/70 text-[#1e3a8a] border border-blue-200/80 group-hover:bg-[#1e3a8a] group-hover:text-white group-hover:border-[#1e3a8a]'
+                }`}
+              >
+                <span>Mulai & Masukkan Token</span>
+                <ChevronRight className="w-4 h-4" />
+              </motion.button>
+            )}
           </div>
         </div>
       </motion.div>
@@ -408,7 +476,6 @@ export default function ExamCards() {
 
   return (
     <>
-      {/* Baris Lencana Akses Grup, Filter Cepat, & Tombol Segarkan */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-6">
         <div className="flex items-center gap-2 flex-wrap">
           {userGroups.map((g) => {
@@ -425,7 +492,6 @@ export default function ExamCards() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Pil Filter hanya muncul otomatis bila ada lebih dari 1 kategori paket */}
           {filterTabs.length > 2 && (
             <div className="flex items-center gap-1.5 flex-wrap">
               {filterTabs.map((tab) => (
@@ -458,14 +524,12 @@ export default function ExamCards() {
         </div>
       </div>
 
-      {/* Daftar Paket Terbuka */}
       {packages.length === 0 ? (
         <div className="text-center py-8 bg-white rounded-2xl border border-dashed border-slate-200 mb-6">
           <p className="text-slate-500 text-sm font-medium">Belum ada paket terbuka untuk akun Anda saat ini.</p>
         </div>
       ) : effectiveFilter === 'ALL' && hasBothShelves ? (
         <div className="space-y-9">
-          {/* Rak 1: Simulasi Tryout Utama (Full SKD & Mini Tryout) */}
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -487,7 +551,6 @@ export default function ExamCards() {
             </div>
           </div>
 
-          {/* Rak 2: Drilling & Latihan Sub-Kategori */}
           <div className="space-y-4 pt-6 border-t border-slate-200/80">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
