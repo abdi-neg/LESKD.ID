@@ -1,6 +1,17 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { UserCheck, UserX, RefreshCw, Users, Clock, CheckCircle, Search, Tag, Loader2 } from 'lucide-react';
+import {
+  UserCheck,
+  UserX,
+  RefreshCw,
+  Users,
+  Clock,
+  CheckCircle,
+  Search,
+  Tag,
+  Loader2,
+  CheckCheck
+} from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { Profile, AccessGroup, USER_GROUP_OPTIONS } from '../../types';
 
@@ -15,6 +26,7 @@ export default function ManageParticipants() {
   const [participants, setParticipants] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [bulkApproving, setBulkApproving] = useState(false);
   const [groupSavingId, setGroupSavingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved'>('all');
@@ -38,21 +50,69 @@ export default function ManageParticipants() {
   async function handleApprove(id: string) {
     setActionLoading(id);
     const { data: { user } } = await supabase.auth.getUser();
-    await supabase
+    const { error } = await supabase
       .from('profiles')
       .update({ is_approved: true, approved_by: user?.id, approved_at: new Date().toISOString() })
       .eq('id', id);
-    setParticipants((prev) => prev.map((p) => (p.id === id ? { ...p, is_approved: true } : p)));
+
+    if (!error) {
+      setParticipants((prev) => prev.map((p) => (p.id === id ? { ...p, is_approved: true } : p)));
+    } else {
+      console.error('Gagal menyetujui peserta:', error);
+    }
     setActionLoading(null);
+  }
+
+  // Setujui seluruh pendaftar pending dalam 1 permintaan database (sangat efisien saat Tryout Akbar)
+  async function handleApproveAllPending() {
+    const pendingList = participants.filter((p) => !p.is_approved);
+    if (pendingList.length === 0) return;
+
+    const confirmed = window.confirm(
+      `Setujui seluruh ${pendingList.length} akun peserta yang berstatus Pending sekaligus?`
+    );
+    if (!confirmed) return;
+
+    setBulkApproving(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      const pendingIds = pendingList.map((p) => p.id);
+
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          is_approved: true,
+          approved_by: user?.id,
+          approved_at: new Date().toISOString(),
+        })
+        .in('id', pendingIds);
+
+      if (error) throw error;
+
+      const idSet = new Set(pendingIds);
+      setParticipants((prev) =>
+        prev.map((p) => (idSet.has(p.id) ? { ...p, is_approved: true } : p))
+      );
+    } catch (err) {
+      console.error('Gagal menyetujui massal peserta pending:', err);
+      alert('Terjadi kendala saat menyetujui massal. Silakan coba lagi.');
+    } finally {
+      setBulkApproving(false);
+    }
   }
 
   async function handleRevoke(id: string) {
     setActionLoading(id);
-    await supabase
+    const { error } = await supabase
       .from('profiles')
       .update({ is_approved: false, approved_by: null, approved_at: null })
       .eq('id', id);
-    setParticipants((prev) => prev.map((p) => (p.id === id ? { ...p, is_approved: false } : p)));
+
+    if (!error) {
+      setParticipants((prev) => prev.map((p) => (p.id === id ? { ...p, is_approved: false } : p)));
+    } else {
+      console.error('Gagal menonaktifkan peserta:', error);
+    }
     setActionLoading(null);
   }
 
@@ -65,8 +125,8 @@ export default function ManageParticipants() {
       if (currentGroups.length === 1) return;
       nextGroups = currentGroups.filter((g) => g !== targetGroup);
     } else {
-      // Jika sedang 'UMUM' saja lalu dipindahkan ke kelas berbayar (ONLINE_B1/OFFLINE),
-      // otomatis lepas 'UMUM' agar tidak memicu tampilan teaser terkunci
+      // Jika sedang 'UMUM' saja lalu dipindahkan ke grup khusus (MITRA/ONLINE/OFFLINE),
+      // otomatis lepas 'UMUM' agar tidak memicu tampilan teaser/promo akun umum
       if (targetGroup !== 'UMUM' && currentGroups.length === 1 && currentGroups[0] === 'UMUM') {
         nextGroups = [targetGroup];
       } else if (targetGroup === 'UMUM') {
@@ -111,27 +171,55 @@ export default function ManageParticipants() {
 
   const pendingCount = participants.filter((p) => !p.is_approved).length;
   const approvedCount = participants.filter((p) => p.is_approved).length;
+  const mitraCount = participants.filter((p) => getUserGroups(p).includes('MITRA')).length;
   const onlineB1Count = participants.filter((p) => getUserGroups(p).includes('ONLINE_B1')).length;
   const offlineCount = participants.filter((p) => getUserGroups(p).includes('OFFLINE')).length;
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-800">Kelola Peserta</h1>
-          <p className="text-gray-500 text-sm mt-0.5">Setujui akun dan atur grup kelas (Umum, Offline, Online Batch 1)</p>
+          <p className="text-gray-500 text-sm mt-0.5">
+            Setujui akun dan atur grup akses (Umum / Tryout Akbar, Mitra, Offline, & Online)
+          </p>
         </div>
-        <button onClick={loadParticipants} className="text-gray-400 hover:text-gray-600 transition-colors">
-          <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
-        </button>
+
+        <div className="flex items-center gap-2.5">
+          {pendingCount > 0 && (
+            <button
+              type="button"
+              disabled={bulkApproving}
+              onClick={handleApproveAllPending}
+              className="flex items-center gap-1.5 text-xs font-bold text-white bg-[#10b981] hover:bg-[#059669] px-4 py-2.5 rounded-xl shadow-sm transition-colors disabled:opacity-60"
+            >
+              {bulkApproving ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <CheckCheck className="w-4 h-4" />
+              )}
+              <span>
+                {bulkApproving ? 'Menyetujui...' : `Setujui Semua Pending (${pendingCount})`}
+              </span>
+            </button>
+          )}
+          <button
+            onClick={loadParticipants}
+            className="p-2 text-gray-400 hover:text-gray-600 transition-colors"
+            title="Muat ulang daftar peserta"
+          >
+            <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
           { label: 'Total Peserta', value: participants.length, color: 'text-[#1e3a8a]', bg: 'bg-blue-50' },
           { label: 'Pending', value: pendingCount, color: 'text-amber-600', bg: 'bg-amber-50' },
           { label: 'Peserta Aktif', value: approvedCount, color: 'text-[#10b981]', bg: 'bg-emerald-50' },
+          { label: 'Bimbel Mitra', value: mitraCount, color: 'text-violet-700', bg: 'bg-violet-50' },
           { label: 'Online Batch 1', value: onlineB1Count, color: 'text-indigo-700', bg: 'bg-indigo-50' },
           { label: 'Kelas Offline', value: offlineCount, color: 'text-teal-700', bg: 'bg-teal-50' },
         ].map((s, i) => (
