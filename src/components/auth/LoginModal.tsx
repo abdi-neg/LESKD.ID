@@ -1,6 +1,18 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Eye, EyeOff, Shield, Users, Loader2, Mail, CheckCircle, AlertCircle, ArrowLeft, KeyRound } from 'lucide-react';
+import {
+  X,
+  Eye,
+  EyeOff,
+  Shield,
+  Users,
+  Loader2,
+  UserPlus,
+  CheckCircle,
+  AlertCircle,
+  ArrowLeft,
+  KeyRound
+} from 'lucide-react';
 import { supabase, upsertProfile } from '../../lib/supabase';
 import { SUPER_ADMIN_EMAIL } from '../../types';
 
@@ -37,7 +49,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
     if (authError) {
       setError(
         authError.message === 'Invalid login credentials'
-          ? 'Email atau kata sandi salah.'
+          ? 'Email atau kata sandi salah. Periksa kembali atau gunakan "Lupa Kata Sandi?".'
           : authError.message
       );
     }
@@ -98,7 +110,12 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
       });
 
       if (signUpError) {
-        setError(signUpError.message);
+        const lowerMsg = signUpError.message.toLowerCase();
+        if (lowerMsg.includes('already registered') || lowerMsg.includes('already exists')) {
+          setError('Email ini sudah terdaftar. Silakan klik "Masuk di sini" untuk login.');
+        } else {
+          setError(signUpError.message);
+        }
         return;
       }
 
@@ -112,20 +129,20 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
             is_approved: isApproved,
           });
         } catch {
-          // profile upsert may fail before confirmation — non-fatal
+          // Non-fatal jika trigger/profil sudah dibuat otomatis
         }
       }
 
       setSuccessMsg(
         isSuperAdmin
-          ? 'Akun Super Admin dibuat. Silakan cek email untuk verifikasi.'
+          ? 'Akun Super Admin berhasil dibuat. Anda akan segera diarahkan ke dashboard.'
           : isAdmin
-            ? 'Pendaftaran Admin berhasil! Cek email untuk verifikasi, lalu tunggu persetujuan Super Admin.'
-            : 'Pendaftaran berhasil! Cek email untuk verifikasi, lalu tunggu persetujuan Admin.'
+            ? 'Akun Admin berhasil dibuat! Silakan tunggu persetujuan Super Admin sebelum masuk.'
+            : 'Akun peserta berhasil dibuat! Silakan tunggu persetujuan Admin agar akun Anda aktif dan siap mengikuti tryout.'
       );
     } catch (err) {
-      console.error('Gagal memproses pendaftaran:', err);
-      setError('Terjadi kendala jaringan saat mendaftar. Silakan coba lagi.');
+      console.error('Gagal memproses pembuatan akun:', err);
+      setError('Terjadi kendala jaringan saat membuat akun. Silakan coba lagi.');
     } finally {
       setLoading(false);
     }
@@ -197,13 +214,14 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                     {isForgotPass
                       ? 'Pulihkan Kata Sandi'
                       : isRegister
-                        ? (isAdmin ? 'Daftar Admin' : 'Daftar Peserta')
-                        : (isAdmin ? 'Login Admin' : 'Login Peserta')}
+                        ? (isAdmin ? 'Buat Akun Admin' : 'Buat Akun Peserta')
+                        : (isAdmin ? 'Masuk Admin' : 'Masuk Akun Peserta')}
                   </h2>
-                  <p className="text-white/70 text-sm">LESKD.ID — Simulasi CAT CPNS</p>
+                  <p className="text-white/80 text-xs sm:text-sm">LESKD.ID — Simulasi CAT CPNS & Kedinasan</p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={onClose}
                 className="w-8 h-8 bg-white/20 hover:bg-white/30 rounded-full flex items-center justify-center transition-colors"
               >
@@ -219,14 +237,15 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                   <CheckCircle className="w-7 h-7 text-[#10b981]" />
                 </div>
                 <div>
-                  <p className="font-semibold text-gray-800 mb-2">Permintaan Diproses!</p>
+                  <p className="font-semibold text-gray-800 mb-2">Berhasil!</p>
                   <p className="text-sm text-gray-600 leading-relaxed">{successMsg}</p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => { reset(); onSwitchMode(isAdmin ? 'admin-login' : 'participant-login'); }}
                   className={`w-full py-3 rounded-xl text-white font-semibold ${btnBg} transition-colors`}
                 >
-                  Ke Halaman Login
+                  Ke Halaman Masuk
                 </button>
               </div>
             ) : (
@@ -234,7 +253,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                 {isForgotPass ? (
                   <div className="space-y-4">
                     <p className="text-xs text-gray-500 leading-relaxed mb-2">
-                      Masukkan alamat email terdaftar Anda. Kami akan mengirimkan email konfirmasi berisi tombol aman untuk mengatur ulang kata sandi akun Anda.
+                      Masukkan alamat email terdaftar Anda. Kami akan mengirimkan email konfirmasi berisi tautan aman untuk mengatur ulang kata sandi akun Anda.
                     </p>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1.5">Email Akun Anda</label>
@@ -257,7 +276,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                           type="text"
                           value={fullName}
                           onChange={(e) => setFullName(e.target.value)}
-                          placeholder="Masukkan nama lengkap"
+                          placeholder="Masukkan nama lengkap sesuai peserta"
                           className={`w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 ${focusRing} transition-all placeholder:text-gray-400`}
                           required
                         />
@@ -333,7 +352,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                         <span>
                           {isAdmin
                             ? 'Akun Admin baru perlu disetujui oleh Super Admin sebelum dapat digunakan.'
-                            : 'Akun peserta baru perlu disetujui oleh Admin sebelum dapat mengikuti tryout.'}
+                            : 'Setelah akun dibuat, tunggu persetujuan Admin agar akun Anda aktif dan siap mengikuti tryout.'}
                         </span>
                       </div>
                     )}
@@ -360,7 +379,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                   ) : isForgotPass ? (
                     'Kirim Link Pemulihan'
                   ) : isRegister ? (
-                    <><Mail className="w-4 h-4" /> Daftar & Verifikasi Email</>
+                    <><UserPlus className="w-4 h-4" /> Buat Akun Sekarang</>
                   ) : (
                     'Masuk'
                   )}
@@ -374,7 +393,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                       onClick={() => setIsForgotPass(false)}
                       className="text-gray-400 hover:text-slate-700 font-semibold text-xs inline-flex items-center gap-1 transition-colors"
                     >
-                      <ArrowLeft className="w-3.5 h-3.5" /> Kembali ke Halaman Login
+                      <ArrowLeft className="w-3.5 h-3.5" /> Kembali ke Halaman Masuk
                     </button>
                   ) : isRegister ? (
                     <>
@@ -382,7 +401,7 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                       <button
                         type="button"
                         onClick={() => { reset(); onSwitchMode(isAdmin ? 'admin-login' : 'participant-login'); }}
-                        className="text-[#1e3a8a] font-medium hover:underline"
+                        className="text-[#1e3a8a] font-semibold hover:underline"
                       >
                         Masuk di sini
                       </button>
@@ -393,9 +412,9 @@ export default function LoginModal({ mode, onClose, onSwitchMode }: Props) {
                       <button
                         type="button"
                         onClick={() => { reset(); onSwitchMode(isAdmin ? 'admin-register' : 'participant-register'); }}
-                        className="text-[#1e3a8a] font-medium hover:underline"
+                        className="text-[#10b981] font-semibold hover:underline"
                       >
-                        Daftar di sini
+                        Buat Akun di sini
                       </button>
                     </>
                   )}
