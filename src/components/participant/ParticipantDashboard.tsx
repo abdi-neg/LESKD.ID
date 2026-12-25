@@ -286,11 +286,19 @@ export default function ParticipantDashboard() {
         </div>
 
         <div className="flex items-center gap-3">
-          <button className="flex items-center gap-2 bg-slate-800/50 hover:bg-slate-800 text-slate-200 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors border border-slate-700/50">
-            <User className="w-4 h-4 text-blue-400" />
+          <button
+            type="button"
+            className="flex items-center gap-2 bg-slate-800/60 hover:bg-slate-800 text-slate-200 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors border border-slate-700/60"
+          >
+            <User className="w-4 h-4 text-blue-300" />
             <span className="hidden sm:inline uppercase tracking-wide">{profile?.full_name ? profile.full_name : 'PESERTA'}</span>
           </button>
-          <button onClick={signOut} className="p-2 bg-slate-800/50 hover:bg-rose-500/20 hover:text-rose-400 text-slate-400 rounded-xl transition-colors border border-slate-700/50">
+          <button
+            type="button"
+            onClick={signOut}
+            title="Keluar dari Akun"
+            className="p-2 bg-slate-800/60 hover:bg-rose-500/20 hover:text-rose-400 text-slate-400 rounded-xl transition-colors border border-slate-700/60"
+          >
             <LogOut className="w-4 h-4" />
           </button>
         </div>
@@ -299,41 +307,56 @@ export default function ParticipantDashboard() {
       <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-8 pb-16">
         <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-8">
 
-          {/* HERO & STATS SECTION */}
-          <section className="bg-gradient-to-br from-blue-700 via-blue-800 to-[#1e3a8a] rounded-3xl p-8 md:p-10 text-white shadow-2xl shadow-blue-900/30 relative overflow-hidden border border-blue-600/30">
-            <div className="absolute top-0 right-0 w-80 h-80 bg-white/5 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none"></div>
-            <div className="absolute bottom-0 left-0 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl -ml-20 -mb-20 pointer-events-none"></div>
+          {/* HERO & STATS SECTION (Executive Navy-Slate — Selaras dengan Papan Peringkat) */}
+          <section className="bg-gradient-to-r from-slate-900 via-[#1e3a8a] to-slate-900 rounded-3xl p-6 sm:p-8 md:p-10 text-white shadow-xl shadow-slate-900/15 relative overflow-hidden border border-slate-800/80">
+            <div className="absolute top-0 right-0 w-80 h-80 bg-blue-400/10 rounded-full blur-3xl -mr-24 -mt-24 pointer-events-none" />
+            <div className="absolute bottom-0 left-0 w-64 h-64 bg-amber-400/5 rounded-full blur-3xl -ml-20 -mb-20 pointer-events-none" />
 
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-10 relative z-10">
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-8 relative z-10">
               <div className="max-w-xl">
-                <span className="inline-block bg-white/10 px-3 py-1.5 rounded-lg text-[10px] font-black tracking-widest uppercase mb-4 border border-white/10 backdrop-blur-sm text-blue-100">
-                  DASHBOARD PESERTA
+                <span className="inline-flex items-center gap-2 bg-white/10 px-3 py-1 rounded-full text-[10px] font-extrabold tracking-widest uppercase mb-4 border border-white/15 text-slate-200">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  Dashboard Peserta
                 </span>
-                <h1 className="text-3xl md:text-5xl font-black mb-4 leading-tight tracking-tight">
-                  Selamat Datang,<br className="hidden sm:block" /> <span className="text-blue-300">{profile?.full_name}</span>
+                <h1 className="text-2xl sm:text-4xl md:text-[2.65rem] font-black mb-3.5 leading-[1.15] tracking-tight text-white">
+                  Selamat Datang,
+                  <br className="hidden sm:block" />{' '}
+                  <span className="text-blue-200">{profile?.full_name}</span>
                 </h1>
-                <p className="text-blue-100/90 text-sm md:text-base leading-relaxed max-w-lg">
+                <p className="text-slate-300 text-sm md:text-base leading-relaxed max-w-lg">
                   {heroDescription}
                 </p>
               </div>
 
-              <div className="flex gap-4 w-full lg:w-auto overflow-x-auto pb-4 lg:pb-0 scrollbar-hide pt-2">
-                <div className="bg-white/10 border border-white/20 backdrop-blur-md p-5 rounded-2xl min-w-[120px] flex-shrink-0 flex flex-col items-center justify-center hover:bg-white/15 transition-colors">
-                  <Target className="w-6 h-6 text-blue-300 mb-3 opacity-90" />
-                  <span className="text-3xl font-black mb-1">{resultsLoading ? '..' : totalExams}</span>
-                  <span className="text-[10px] font-bold text-blue-200 uppercase tracking-widest">SELESAI</span>
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-4 w-full lg:w-auto">
+                <div className="bg-white/[0.07] border border-white/15 backdrop-blur-md p-3.5 sm:p-5 rounded-2xl lg:min-w-[124px] flex flex-col items-center justify-center hover:bg-white/[0.12] transition-colors">
+                  <Target className="w-5 h-5 sm:w-6 sm:h-6 text-blue-200 mb-2 sm:mb-2.5 opacity-95" />
+                  <span className="text-2xl sm:text-3xl font-black text-white tabular-nums leading-none mb-1.5">
+                    {resultsLoading ? '..' : totalExams}
+                  </span>
+                  <span className="text-[9px] sm:text-[10px] font-bold text-slate-300 uppercase tracking-widest text-center">
+                    Selesai
+                  </span>
                 </div>
 
-                <div className="bg-white/10 border border-white/20 backdrop-blur-md p-5 rounded-2xl min-w-[120px] flex-shrink-0 flex flex-col items-center justify-center hover:bg-white/15 transition-colors">
-                  <TrendingUp className="w-6 h-6 text-blue-300 mb-3 opacity-90" />
-                  <span className="text-3xl font-black mb-1">{resultsLoading ? '..' : avgScore}</span>
-                  <span className="text-[10px] font-bold text-blue-200 uppercase tracking-widest">RERATA</span>
+                <div className="bg-white/[0.07] border border-white/15 backdrop-blur-md p-3.5 sm:p-5 rounded-2xl lg:min-w-[124px] flex flex-col items-center justify-center hover:bg-white/[0.12] transition-colors">
+                  <TrendingUp className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 mb-2 sm:mb-2.5 opacity-95" />
+                  <span className="text-2xl sm:text-3xl font-black text-white tabular-nums leading-none mb-1.5">
+                    {resultsLoading ? '..' : avgScore}
+                  </span>
+                  <span className="text-[9px] sm:text-[10px] font-bold text-slate-300 uppercase tracking-widest text-center">
+                    Rerata
+                  </span>
                 </div>
 
-                <div className="bg-gradient-to-b from-emerald-500/20 to-emerald-600/10 border border-emerald-400/30 backdrop-blur-md p-5 rounded-2xl min-w-[120px] flex-shrink-0 flex flex-col items-center justify-center shadow-inner shadow-emerald-500/10 hover:from-emerald-500/30 transition-colors">
-                  <Award className="w-6 h-6 text-emerald-300 mb-3 opacity-90" />
-                  <span className="text-3xl font-black text-emerald-50 mb-1">{resultsLoading ? '..' : passedCount}</span>
-                  <span className="text-[10px] font-bold text-emerald-200 uppercase tracking-widest">LULUS PG</span>
+                <div className="bg-emerald-500/15 border border-emerald-400/25 backdrop-blur-md p-3.5 sm:p-5 rounded-2xl lg:min-w-[124px] flex flex-col items-center justify-center hover:bg-emerald-500/20 transition-colors">
+                  <Award className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300 mb-2 sm:mb-2.5 opacity-95" />
+                  <span className="text-2xl sm:text-3xl font-black text-emerald-200 tabular-nums leading-none mb-1.5">
+                    {resultsLoading ? '..' : passedCount}
+                  </span>
+                  <span className="text-[9px] sm:text-[10px] font-bold text-emerald-200/90 uppercase tracking-widest text-center">
+                    Lulus PG
+                  </span>
                 </div>
               </div>
             </div>
@@ -347,7 +370,7 @@ export default function ParticipantDashboard() {
                 onClick={() => handleSwitchDashboardTab('tryout')}
                 className={`flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
                   activeDashboardTab === 'tryout'
-                    ? 'bg-[#1e3a8a] text-white shadow-md shadow-blue-900/20'
+                    ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -359,7 +382,7 @@ export default function ParticipantDashboard() {
                 onClick={() => handleSwitchDashboardTab('kelas')}
                 className={`flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
                   activeDashboardTab === 'kelas'
-                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/20'
+                    ? 'bg-[#1e3a8a] text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -502,7 +525,7 @@ export default function ParticipantDashboard() {
 
               <div className="bg-slate-50 rounded-2xl p-6 text-center mb-8 border border-slate-100 shadow-inner">
                 <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-2">Skor Akhir</p>
-                <p className="text-5xl font-black text-[#1e3a8a] tracking-tighter">{selectedExam.total_score}</p>
+                <p className="text-5xl font-black text-[#1e3a8a] tracking-tighter tabular-nums">{selectedExam.total_score}</p>
               </div>
 
               {modalLoading ? (
