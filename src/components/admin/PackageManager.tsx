@@ -21,15 +21,24 @@ import {
   Clock,
   Target,
   Lock,
+  Unlock,
   Tag,
   Eye,
   EyeOff,
   RotateCcw,
-  ShieldCheck
+  ShieldCheck,
+  Layers
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { ExamPackage, PackageType, PackageTargetGroup, PACKAGE_TARGET_OPTIONS } from '../../types';
+import {
+  ExamPackage,
+  PackageType,
+  PackageTargetGroup,
+  AccessGroup,
+  PACKAGE_TARGET_OPTIONS,
+  USER_GROUP_OPTIONS
+} from '../../types';
 import { supabase } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
 import { EXAM_CONFIGS } from '../../data/mockData';
@@ -89,6 +98,11 @@ function getPkgTargetGroups(pkg: ExamPackage): PackageTargetGroup[] {
   return ['SEMUA'];
 }
 
+function isPkgVisibleToGroup(pkg: ExamPackage, group: AccessGroup): boolean {
+  const targets = getPkgTargetGroups(pkg);
+  return targets.includes('SEMUA') || targets.includes(group);
+}
+
 function getDefaultDurationForType(type: PackageType): number {
   if (type === 'MINI_TIU') return EXAM_CONFIGS.TIU.timeMinutes;
   if (type === 'MINI_TWK') return EXAM_CONFIGS.TWK.timeMinutes;
@@ -113,6 +127,7 @@ const emptyForm = {
   is_teaser: false,
   allow_review: true,
   allow_retake: true,
+  is_locked: false,
 };
 
 const CATEGORY_GROUPS: {
@@ -132,6 +147,257 @@ const CATEGORY_GROUPS: {
   { type: 'TO_SUBKATEGORI', label: 'Drilling Sub-Kategori (Mikro)', Icon: Target, iconBg: 'bg-purple-100', iconColor: 'text-purple-600', color: 'text-purple-700', border: 'border-purple-200', headerBg: 'bg-purple-50' },
 ];
 
+interface ActivePackagesSummaryProps {
+  packages: ExamPackage[];
+  toggleActive: (pkg: ExamPackage) => void;
+  toggleLocked: (pkg: ExamPackage) => void;
+  toggleAllowReview: (pkg: ExamPackage) => void;
+  startEdit: (pkg: ExamPackage) => void;
+}
+
+function ActivePackagesSummary({
+  packages,
+  toggleActive,
+  toggleLocked,
+  toggleAllowReview,
+  startEdit,
+}: ActivePackagesSummaryProps) {
+  const [open, setOpen] = useState(true);
+  const [groupFilter, setGroupFilter] = useState<'ALL' | AccessGroup>('ALL');
+
+  const activePackages = packages.filter((p) => p.is_active);
+  const filteredActive =
+    groupFilter === 'ALL'
+      ? activePackages
+      : activePackages.filter((p) => isPkgVisibleToGroup(p, groupFilter));
+
+  const categoryCounts = CATEGORY_GROUPS.map((cat) => ({
+    ...cat,
+    count: filteredActive.filter((p) => normalizePkgType(p.package_type) === cat.type).length,
+  })).filter((c) => c.count > 0);
+
+  return (
+    <div className="bg-white rounded-2xl border border-emerald-200/80 shadow-sm overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between px-5 py-4 bg-emerald-50/50 hover:bg-emerald-50/80 transition-colors"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-emerald-100 flex items-center justify-center flex-shrink-0">
+            <Layers className="w-4 h-4 text-emerald-700" />
+          </div>
+          <div className="text-left min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-sm font-bold text-gray-800">Ringkasan Paket Aktif & Target Peserta</p>
+              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-600 text-white">
+                {activePackages.length} Aktif
+              </span>
+            </div>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Pantau cepat paket apa saja yang sedang tampil di dashboard masing-masing grup peserta
+            </p>
+          </div>
+        </div>
+        <ChevronDown
+          className={`w-4 h-4 text-gray-500 flex-shrink-0 transition-transform duration-300 ${open ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="active-summary-body"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.25, ease: [0.4, 0, 0.2, 1] }}
+            className="overflow-hidden"
+          >
+            <div className="px-5 pb-5 pt-4 border-t border-emerald-100 space-y-4">
+              {/* Filter Simulasi Pandangan per Grup Peserta */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mr-1 flex items-center gap-1">
+                    <Tag className="w-3 h-3" /> Lihat per Grup:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setGroupFilter('ALL')}
+                    className={`px-3 py-1 rounded-full text-xs font-bold border transition-colors ${
+                      groupFilter === 'ALL'
+                        ? 'bg-[#1e3a8a] text-white border-[#1e3a8a]'
+                        : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                    }`}
+                  >
+                    Semua Aktif ({activePackages.length})
+                  </button>
+                  {USER_GROUP_OPTIONS.map((grp) => {
+                    const countForGrp = activePackages.filter((p) => isPkgVisibleToGroup(p, grp.id)).length;
+                    return (
+                      <button
+                        key={grp.id}
+                        type="button"
+                        onClick={() => setGroupFilter(grp.id)}
+                        className={`px-3 py-1 rounded-full text-xs font-bold border transition-colors ${
+                          groupFilter === grp.id
+                            ? grp.activeBtnClass
+                            : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                        }`}
+                      >
+                        {grp.shortLabel} ({countForGrp})
+                      </button>
+                    );
+                  })}
+                </div>
+                {groupFilter !== 'ALL' && (
+                  <p className="text-[11px] text-gray-500">
+                    Menampilkan seluruh paket aktif yang saat ini terlihat oleh akun{' '}
+                    <strong>{USER_GROUP_OPTIONS.find((g) => g.id === groupFilter)?.label}</strong>{' '}
+                    (termasuk paket bertarget <em>Semua Peserta</em>).
+                  </p>
+                )}
+              </div>
+
+              {/* Ringkasan Hitungan per Kategori Paket */}
+              {categoryCounts.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {categoryCounts.map((cat) => (
+                    <span
+                      key={cat.type}
+                      className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-lg border ${cat.headerBg} ${cat.border} ${cat.color}`}
+                    >
+                      <cat.Icon className="w-3.5 h-3.5" />
+                      <span>{cat.label}:</span>
+                      <span className="bg-white/80 px-1.5 py-0.2 rounded-md">{cat.count}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Daftar Paket Aktif */}
+              {filteredActive.length === 0 ? (
+                <div className="text-center py-6 bg-gray-50 rounded-xl border border-dashed border-gray-200">
+                  <p className="text-xs font-semibold text-gray-500">
+                    Tidak ada paket yang sedang aktif untuk filter ini.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-gray-100 border border-gray-100 rounded-xl overflow-hidden max-h-[300px] overflow-y-auto scrollbar-thin">
+                  {filteredActive.map((pkg) => {
+                    const normType = normalizePkgType(pkg.package_type);
+                    const pkgTargets = getPkgTargetGroups(pkg);
+                    const isLocked = Boolean(pkg.is_locked);
+                    const isReviewAllowed = pkg.allow_review !== false;
+                    const isRetakeAllowed = pkg.allow_retake !== false;
+
+                    return (
+                      <div
+                        key={pkg.id}
+                        className="px-3.5 py-3 bg-white hover:bg-gray-50/80 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${TYPE_COLORS[normType] ?? 'bg-gray-100 text-gray-700'}`}>
+                              {TYPE_LABELS[normType] ?? pkg.package_type}
+                            </span>
+                            <p className="text-sm font-bold text-gray-800 truncate">{pkg.name}</p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] font-semibold text-gray-400">Peserta:</span>
+                            {pkgTargets.map((t) => {
+                              const opt = PACKAGE_TARGET_OPTIONS.find((o) => o.id === t);
+                              return (
+                                <span
+                                  key={t}
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${opt?.badgeClass ?? 'bg-gray-100 text-gray-600 border-gray-200'}`}
+                                >
+                                  {opt?.shortLabel ?? t}
+                                </span>
+                              );
+                            })}
+                            {isLocked && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                <Lock className="w-2.5 h-2.5" /> Terkunci (Menunggu Jadwal)
+                              </span>
+                            )}
+                            {!isReviewAllowed && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                                <EyeOff className="w-2.5 h-2.5" /> Pembahasan Terkunci
+                              </span>
+                            )}
+                            {!isRetakeAllowed && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                                <ShieldCheck className="w-2.5 h-2.5" /> 1x
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-shrink-0 self-end sm:self-center">
+                          <button
+                            type="button"
+                            onClick={() => toggleLocked(pkg)}
+                            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                              isLocked
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                                : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                            title={
+                              isLocked
+                                ? 'Paket sedang dikunci sementara — Klik untuk membuka agar bisa dimulai peserta'
+                                : 'Paket terbuka — Klik untuk mengunci sementara (tampil tergembok di dashboard)'
+                            }
+                          >
+                            {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                            <span>{isLocked ? 'Buka Kunci' : 'Kunci'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleAllowReview(pkg)}
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                              isReviewAllowed
+                                ? 'bg-sky-50 hover:bg-sky-100 text-sky-600'
+                                : 'bg-rose-50 hover:bg-rose-100 text-rose-600'
+                            }`}
+                            title={isReviewAllowed ? 'Pembahasan Terbuka' : 'Pembahasan Terkunci'}
+                          >
+                            {isReviewAllowed ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => startEdit(pkg)}
+                            className="w-7 h-7 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg flex items-center justify-center transition-colors"
+                            title="Edit paket"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleActive(pkg)}
+                            className="w-7 h-7 bg-emerald-50 hover:bg-emerald-100 text-emerald-600 rounded-lg flex items-center justify-center transition-colors"
+                            title="Nonaktifkan paket"
+                          >
+                            <ToggleRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 interface PackageCategoryListProps {
   packages: ExamPackage[];
   perPkgCounts: PerPackageCounts;
@@ -139,6 +405,7 @@ interface PackageCategoryListProps {
   copyToken: (pkg: ExamPackage) => void;
   updateToken: (pkg: ExamPackage, token: string) => void;
   toggleActive: (pkg: ExamPackage) => void;
+  toggleLocked: (pkg: ExamPackage) => void;
   toggleAllowReview: (pkg: ExamPackage) => void;
   startEdit: (pkg: ExamPackage) => void;
   setDeleteId: (id: string) => void;
@@ -151,6 +418,7 @@ function PackageCategoryList({
   copyToken,
   updateToken,
   toggleActive,
+  toggleLocked,
   toggleAllowReview,
   startEdit,
   setDeleteId
@@ -175,6 +443,7 @@ function PackageCategoryList({
       {CATEGORY_GROUPS.map(({ type, label, Icon, iconBg, iconColor, color, border, headerBg }) => {
         const group = packages.filter((p) => normalizePkgType(p.package_type) === type);
         if (group.length === 0) return null;
+        const activeInGroup = group.filter((p) => p.is_active).length;
         const isOpen = openCategories.has(type);
 
         return (
@@ -183,7 +452,7 @@ function PackageCategoryList({
               onClick={() => toggleCategory(type)}
               className={`w-full flex items-center justify-between px-4 py-3.5 ${headerBg} hover:brightness-95 transition-all`}
             >
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <div className={`w-7 h-7 rounded-lg ${iconBg} flex items-center justify-center flex-shrink-0`}>
                   <Icon className={`w-4 h-4 ${iconColor}`} />
                 </div>
@@ -191,6 +460,11 @@ function PackageCategoryList({
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/70 ${color}`}>
                   {group.length} paket
                 </span>
+                {activeInGroup > 0 && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200/80">
+                    {activeInGroup} aktif
+                  </span>
+                )}
               </div>
               <ChevronDown className={`w-4 h-4 ${color} opacity-70 transition-transform duration-300 ${isOpen ? 'rotate-180' : ''}`} />
             </button>
@@ -214,6 +488,7 @@ function PackageCategoryList({
                       const counts = perPkgCounts[pkg.id] ?? { TIU: 0, TWK: 0, TKP: 0 };
                       const totalActualQuestions = counts.TIU + counts.TWK + counts.TKP;
                       const pkgTargets = getPkgTargetGroups(pkg);
+                      const isLocked = Boolean(pkg.is_locked);
                       const isReviewAllowed = pkg.allow_review !== false;
                       const isRetakeAllowed = pkg.allow_retake !== false;
 
@@ -251,6 +526,11 @@ function PackageCategoryList({
                                     </span>
                                   );
                                 })}
+                                {isLocked && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                    <Lock className="w-2.5 h-2.5" /> Terkunci (Menunggu Jadwal)
+                                  </span>
+                                )}
                                 {!isReviewAllowed && (
                                   <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
                                     <EyeOff className="w-2.5 h-2.5" /> Pembahasan Terkunci
@@ -303,6 +583,21 @@ function PackageCategoryList({
                               >
                                 <MonitorPlay className="w-3.5 h-3.5" />
                                 <span className="text-xs font-bold hidden sm:block">Bahas Kelas</span>
+                              </button>
+                              <button
+                                onClick={() => toggleLocked(pkg)}
+                                className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                                  isLocked
+                                    ? 'bg-amber-100 hover:bg-amber-200 text-amber-800'
+                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-500'
+                                }`}
+                                title={
+                                  isLocked
+                                    ? 'Paket Terkunci Sementara — Klik untuk membuka kunci jadwal'
+                                    : 'Paket Terbuka — Klik untuk mengunci sementara (tampil tergembok di dashboard)'
+                                }
+                              >
+                                {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                               </button>
                               <button
                                 onClick={() => toggleAllowReview(pkg)}
@@ -443,6 +738,7 @@ export default function PackageManager() {
       is_teaser: openToUmum ? false : form.is_teaser,
       allow_review: form.allow_review,
       allow_retake: form.allow_retake,
+      is_locked: form.is_locked,
       created_by: state.profile?.id,
       token_updated_at: new Date().toISOString(),
     };
@@ -478,6 +774,7 @@ export default function PackageManager() {
       is_teaser: Boolean(pkg.is_teaser),
       allow_review: pkg.allow_review !== false,
       allow_retake: pkg.allow_retake !== false,
+      is_locked: Boolean(pkg.is_locked),
     });
     setEditId(pkg.id);
     setShowForm(true);
@@ -510,13 +807,36 @@ export default function PackageManager() {
     }
   }
 
+  async function toggleLocked(pkg: ExamPackage) {
+    const currentLocked = Boolean(pkg.is_locked);
+    const nextLocked = !currentLocked;
+
+    const actionMsg = nextLocked
+      ? `Kunci sementara paket "${pkg.name}"? Paket akan tetap terlihat di dashboard peserta dengan status "Terkunci • Menunggu Jadwal" dan belum bisa dimulai.`
+      : `Buka kunci paket "${pkg.name}" sekarang? Peserta langsung dapat menekan Mulai dan memasukkan token 6-digit.`;
+
+    if (!window.confirm(actionMsg)) return;
+
+    setPackages((prev) => prev.map((p) => (p.id === pkg.id ? { ...p, is_locked: nextLocked } : p)));
+
+    const { error } = await supabase
+      .from('exam_packages')
+      .update({ is_locked: nextLocked })
+      .eq('id', pkg.id);
+
+    if (error) {
+      console.error('Gagal mengubah status kunci paket:', error);
+      load();
+    }
+  }
+
   async function toggleAllowReview(pkg: ExamPackage) {
     const currentAllowed = pkg.allow_review !== false;
     const nextAllowed = !currentAllowed;
 
     const actionMsg = nextAllowed
-      ? `Buka kunci pembahasan untuk paket "${pkg.name}"? Seluruh peserta yang sudah selesai akan langsung bisa melihat kunci jawaban & pembahasan di Riwayat Pengerjaan.`
-      : `Kunci sementara pembahasan untuk paket "${pkg.name}"? Peserta tidak akan bisa melihat kunci jawaban sampai Anda membukanya kembali.`;
+      ? `Buka kunci pembahasan & papan peringkat untuk paket "${pkg.name}"? Seluruh peserta yang sudah selesai akan langsung bisa melihat pembahasan & peringkat resmi.`
+      : `Kunci sementara pembahasan & papan peringkat untuk paket "${pkg.name}"? Peserta tidak akan bisa melihat kunci jawaban maupun papan peringkat sampai Anda membukanya kembali.`;
 
     if (!window.confirm(actionMsg)) return;
 
@@ -556,13 +876,16 @@ export default function PackageManager() {
   }
 
   const isFormOpenToUmum = form.target_groups.includes('SEMUA') || form.target_groups.includes('UMUM');
+  const activeCount = packages.filter((p) => p.is_active).length;
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-2xl font-bold text-gray-800">Manajemen Paket Ujian</h2>
-          <p className="text-gray-500 text-sm mt-1">{packages.length} paket terdaftar</p>
+          <p className="text-gray-500 text-sm mt-1">
+            {packages.length} paket terdaftar · <span className="font-semibold text-emerald-700">{activeCount} aktif</span>
+          </p>
         </div>
         <motion.button
           whileHover={{ scale: 1.03 }}
@@ -602,7 +925,7 @@ export default function PackageManager() {
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                     required
-                    placeholder="Contoh: Tryout Akbar Gratis Pra-Batch 2"
+                    placeholder="Contoh: TRYOUT AKBAR SKD PRA-BATCH 2"
                     className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a]"
                   />
                 </div>
@@ -629,12 +952,12 @@ export default function PackageManager() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
                 <div className="sm:col-span-2">
-                  <label className="block text-sm font-medium text-gray-700 mb-1.5">Deskripsi</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">Deskripsi / Jadwal Pelaksanaan</label>
                   <textarea
                     value={form.description}
                     onChange={(e) => setForm({ ...form, description: e.target.value })}
                     rows={2}
-                    placeholder="Deskripsi singkat paket ujian"
+                    placeholder="Contoh: Dilaksanakan Minggu, 27 Desember 2026 pukul 07.30–22.00 WITA. Token dibagikan di grup WA."
                     className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a] resize-none"
                   />
                 </div>
@@ -707,7 +1030,7 @@ export default function PackageManager() {
                           Tampilkan sebagai Teaser Terkunci (Khusus Akun Umum)
                         </p>
                         <p className="text-xs text-gray-500">
-                          Muncul tergembok di dashboard peserta Umum sebagai pancingan promosi (disarankan pilih 1–2 paket unggulan saja).
+                          Muncul tergembok di dashboard peserta Umum sebagai pancingan promosi kelas intensif (maks. 2 paket).
                         </p>
                       </div>
                     </label>
@@ -721,7 +1044,34 @@ export default function PackageManager() {
                   <ShieldCheck className="w-4 h-4" /> Pengaturan Keamanan & Mode Event (Tryout Akbar)
                 </p>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Saklar 1: Kunci Sementara / Menunggu Jadwal */}
+                  <div className="bg-white border border-gray-100 rounded-xl px-4 py-3">
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, is_locked: !form.is_locked })}
+                        className="mt-0.5 flex-shrink-0"
+                      >
+                        {form.is_locked
+                          ? <ToggleRight className="w-8 h-8 text-amber-500" />
+                          : <ToggleLeft className="w-8 h-8 text-gray-300" />}
+                      </button>
+                      <div>
+                        <p className="text-sm font-semibold text-gray-800 flex items-center gap-1.5">
+                          {form.is_locked
+                            ? <Lock className="w-3.5 h-3.5 text-amber-600" />
+                            : <Unlock className="w-3.5 h-3.5 text-emerald-600" />}
+                          Kunci Jadwal
+                        </p>
+                        <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
+                          Nyalakan sebelum hari-H agar kartu tampil tergembok di dashboard peserta (belum bisa dimulai).
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  {/* Saklar 2: Izinkan Pembahasan & Leaderboard */}
                   <div className="bg-white border border-gray-100 rounded-xl px-4 py-3">
                     <label className="flex items-start gap-3 cursor-pointer">
                       <button
@@ -741,12 +1091,13 @@ export default function PackageManager() {
                           Izinkan Pembahasan
                         </p>
                         <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
-                          Matikan selama Tryout Akbar agar kunci tidak bocor. Nyalakan kembali setelah acara ditutup.
+                          Matikan selama Tryout Akbar agar kunci & peringkat tidak bocor. Nyalakan setelah acara ditutup.
                         </p>
                       </div>
                     </label>
                   </div>
 
+                  {/* Saklar 3: Izinkan Pengerjaan Berulang */}
                   <div className="bg-white border border-gray-100 rounded-xl px-4 py-3">
                     <label className="flex items-start gap-3 cursor-pointer">
                       <button
@@ -761,7 +1112,7 @@ export default function PackageManager() {
                       <div>
                         <p className="text-sm font-semibold text-gray-800 flex items-center gap-1.5">
                           <RotateCcw className="w-3.5 h-3.5 text-indigo-600" />
-                          Izinkan Pengerjaan Berulang
+                          Izinkan Ulangi
                         </p>
                         <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
                           Matikan khusus Tryout Akbar agar setiap akun peserta hanya bisa mengerjakan 1 kali.
@@ -827,6 +1178,17 @@ export default function PackageManager() {
         )}
       </AnimatePresence>
 
+      {/* RINGKASAN PAKET AKTIF & TARGET PESERTA */}
+      {!initialLoading && packages.length > 0 && (
+        <ActivePackagesSummary
+          packages={packages}
+          toggleActive={toggleActive}
+          toggleLocked={toggleLocked}
+          toggleAllowReview={toggleAllowReview}
+          startEdit={startEdit}
+        />
+      )}
+
       <QuestionCountBadges perPkgCounts={perPkgCounts} packages={packages} />
 
       {initialLoading ? (
@@ -847,6 +1209,7 @@ export default function PackageManager() {
           copyToken={copyToken}
           updateToken={updateToken}
           toggleActive={toggleActive}
+          toggleLocked={toggleLocked}
           toggleAllowReview={toggleAllowReview}
           startEdit={startEdit}
           setDeleteId={setDeleteId}
