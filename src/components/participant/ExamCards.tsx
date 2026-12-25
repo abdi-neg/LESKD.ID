@@ -29,7 +29,7 @@ const ADMIN_WHATSAPP = '628175201122';
 
 // Hanya ambil kolom publik yang aman ke browser peserta (TANPA kolom token)
 const SAFE_PACKAGE_COLUMNS =
-  'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, allow_review, allow_retake, created_at';
+  'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, allow_review, allow_retake, is_locked, created_at';
 
 type FilterTab = 'ALL' | 'FULL' | 'MINI' | 'DRILLING';
 
@@ -124,6 +124,7 @@ export default function ExamCards() {
   const [refreshing, setRefreshing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [selectedPkg, setSelectedPkg] = useState<ExamPackage | null>(null);
+  const [scheduledLockedPkg, setScheduledLockedPkg] = useState<ExamPackage | null>(null);
   const [lockedTeaser, setLockedTeaser] = useState<TeaserPackage | null>(null);
 
   const latestRequestRef = useRef(0);
@@ -294,6 +295,10 @@ export default function ExamCards() {
 
   async function handleTokenSuccess() {
     if (!selectedPkg) return;
+    if (selectedPkg.is_locked) {
+      setSelectedPkg(null);
+      return;
+    }
     if (selectedPkg.allow_retake === false && completedPackageIds.has(selectedPkg.id)) {
       setSelectedPkg(null);
       return;
@@ -325,6 +330,7 @@ export default function ExamCards() {
 
     const isSingleAttempt = pkg.allow_retake === false;
     const isCompletedLocked = isSingleAttempt && completedPackageIds.has(pkg.id);
+    const isScheduleLocked = !isCompletedLocked && Boolean(pkg.is_locked);
 
     return (
       <motion.div
@@ -334,28 +340,53 @@ export default function ExamCards() {
         transition={{ delay: Math.min(index * 0.04, 0.25) }}
         whileHover={isCompletedLocked ? undefined : { y: -3 }}
         onClick={() => {
-          if (!isCompletedLocked) {
-            setSelectedPkg(pkg);
+          if (isCompletedLocked) return;
+          if (isScheduleLocked) {
+            setScheduledLockedPkg(pkg);
+            return;
           }
+          setSelectedPkg(pkg);
         }}
         className={`group bg-white rounded-2xl border overflow-hidden flex flex-col justify-between transition-all ${
           isCompletedLocked
             ? 'border-emerald-200/90 bg-emerald-50/15 cursor-default shadow-sm'
-            : meta.isFlagship
-              ? 'border-[#1e3a8a]/25 hover:border-[#1e3a8a]/50 cursor-pointer shadow-sm hover:shadow-md'
-              : 'border-slate-200/80 hover:border-[#1e3a8a]/35 cursor-pointer shadow-sm hover:shadow-md'
+            : isScheduleLocked
+              ? 'border-amber-200/90 hover:border-amber-300 cursor-pointer shadow-sm hover:shadow-md'
+              : meta.isFlagship
+                ? 'border-[#1e3a8a]/25 hover:border-[#1e3a8a]/50 cursor-pointer shadow-sm hover:shadow-md'
+                : 'border-slate-200/80 hover:border-[#1e3a8a]/35 cursor-pointer shadow-sm hover:shadow-md'
         }`}
       >
-        <div className={`h-1.5 w-full ${isCompletedLocked ? 'bg-emerald-500' : meta.topAccent}`} />
+        <div
+          className={`h-1.5 w-full ${
+            isCompletedLocked
+              ? 'bg-emerald-500'
+              : isScheduleLocked
+                ? 'bg-gradient-to-r from-[#1e3a8a] via-blue-700 to-amber-500'
+                : meta.topAccent
+          }`}
+        />
 
         <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                  isCompletedLocked ? 'bg-emerald-100 text-emerald-700' : meta.iconBox
-                }`}>
-                  {isCompletedLocked ? <CheckCircle2 className="w-5 h-5" /> : <meta.icon className="w-5 h-5" />}
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                    isCompletedLocked
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : isScheduleLocked
+                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                        : meta.iconBox
+                  }`}
+                >
+                  {isCompletedLocked ? (
+                    <CheckCircle2 className="w-5 h-5" />
+                  ) : isScheduleLocked ? (
+                    <Lock className="w-5 h-5" />
+                  ) : (
+                    <meta.icon className="w-5 h-5" />
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${meta.badgeClass}`}>
@@ -366,7 +397,7 @@ export default function ExamCards() {
                       <ShieldCheck className="w-2.5 h-2.5" /> 1x Saja
                     </span>
                   )}
-                  {showNewBadge && !isCompletedLocked && (
+                  {showNewBadge && !isCompletedLocked && !isScheduleLocked && (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                       Baru
                     </span>
@@ -378,6 +409,10 @@ export default function ExamCards() {
                 <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1 flex-shrink-0">
                   <CheckCircle2 className="w-3 h-3" /> Selesai
                 </span>
+              ) : isScheduleLocked ? (
+                <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1 flex-shrink-0">
+                  <Lock className="w-3 h-3" /> Terkunci
+                </span>
               ) : (
                 <span className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-50 text-slate-500 border border-slate-200/80 flex items-center gap-1 flex-shrink-0">
                   <Key className="w-3 h-3 text-slate-400" /> Token
@@ -386,9 +421,11 @@ export default function ExamCards() {
             </div>
 
             <div>
-              <h4 className={`font-bold text-slate-900 text-base leading-snug transition-colors ${
-                isCompletedLocked ? '' : 'group-hover:text-[#1e3a8a]'
-              }`}>
+              <h4
+                className={`font-bold text-slate-900 text-base leading-snug transition-colors ${
+                  isCompletedLocked ? '' : 'group-hover:text-[#1e3a8a]'
+                }`}
+              >
                 {pkg.name}
               </h4>
               <p className="text-slate-500 text-xs leading-relaxed mt-1.5 line-clamp-2">
@@ -421,6 +458,19 @@ export default function ExamCards() {
                 </button>
                 <p className="text-[11px] text-center text-slate-400">
                   Lihat skor Anda pada menu <strong>Riwayat Pengerjaan</strong> di bawah.
+                </p>
+              </div>
+            ) : isScheduleLocked ? (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  className="w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-colors"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Terkunci • Menunggu Jadwal Dibuka</span>
+                </button>
+                <p className="text-[11px] text-center text-slate-400">
+                  Klik kartu untuk melihat info jadwal pelaksanaan.
                 </p>
               </div>
             ) : (
@@ -659,6 +709,96 @@ export default function ExamCards() {
             onSuccess={handleTokenSuccess}
             onClose={() => setSelectedPkg(null)}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Modal Info Jadwal untuk Paket yang Dikunci Sementara (is_locked = true, misal Tryout Akbar) */}
+      <AnimatePresence>
+        {scheduledLockedPkg && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setScheduledLockedPkg(null)}
+              className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              className="bg-white rounded-3xl p-6 max-w-md w-full relative z-10 shadow-2xl border border-slate-100 space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-100 flex items-center justify-center flex-shrink-0">
+                    <Lock className="w-5 h-5 text-amber-700" />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-widest text-amber-700">
+                      Terkunci Sementara • Menunggu Jadwal
+                    </span>
+                    <h3 className="font-bold text-slate-900 text-base leading-snug">
+                      {scheduledLockedPkg.name}
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScheduledLockedPkg(null)}
+                  className="p-1.5 hover:bg-slate-100 rounded-full text-slate-400"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="bg-blue-50/70 border border-blue-100 rounded-2xl p-4 space-y-2">
+                <p className="text-xs font-bold text-[#1e3a8a] flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  Akun Anda sudah aktif & terdaftar untuk paket ini!
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {scheduledLockedPkg.description ||
+                    'Paket ini belum dibuka. Tombol mulai & input token akan otomatis tersedia sesuai jadwal pelaksanaan yang diumumkan Admin di grup WhatsApp resmi.'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-4 text-xs text-slate-500 font-medium px-1">
+                <span className="flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-slate-400" />
+                  Durasi: {scheduledLockedPkg.duration_minutes || 100} Menit
+                </span>
+                {scheduledLockedPkg.allow_retake === false && (
+                  <span className="flex items-center gap-1.5 text-purple-700 font-semibold">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    1x Pengerjaan
+                  </span>
+                )}
+              </div>
+
+              <div className="flex gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setScheduledLockedPkg(null)}
+                  className="px-4 py-3 rounded-xl border border-slate-200 text-slate-600 font-semibold text-xs hover:bg-slate-50"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  onClick={async () => {
+                    setScheduledLockedPkg(null);
+                    await loadPackages(true);
+                  }}
+                  className="flex-1 py-3 px-4 rounded-xl bg-[#1e3a8a] hover:bg-[#152961] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  Cek Apakah Sudah Dibuka
+                </button>
+              </div>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
