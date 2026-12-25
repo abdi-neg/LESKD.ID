@@ -134,6 +134,7 @@ export interface ExamPackage {
   is_teaser?: boolean;
   allow_review?: boolean;
   allow_retake?: boolean;
+  is_locked?: boolean;
 }
 
 export interface QuestionAnswer {
