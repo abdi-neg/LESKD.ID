@@ -46,6 +46,13 @@ export default function LandingPage() {
     }
   };
 
+  const scrollToSection = (sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   // KANAL KONEKSI DATA RESMI LESKD.ID
   const LINKS = {
     googleFormSignUp: "https://docs.google.com/forms/d/e/1FAIpQLSdhllShAMHi9sKDsLVkidWqVPVFfhbt9BxRmSyRfZjjv3t2Yw/viewform",
@@ -58,8 +65,8 @@ export default function LandingPage() {
   return (
     <div className="min-h-screen bg-slate-50 font-sans antialiased selection:bg-blue-200 flex flex-col justify-between">
       <div>
-        {/* ─── HEADER NAVBAR (Logo Biru Solid + Tombol Masuk & Buat Akun Jelas di HP) ─── */}
-        <nav className="bg-white/90 backdrop-blur-md border-b border-slate-200 py-3.5 px-4 sm:px-6 md:px-12 flex items-center justify-between gap-2 sticky top-0 z-50 shadow-sm">
+        {/* ─── HEADER NAVBAR (Opsi 1: Ringan di Desktop, Tetap Jelas di HP) ─── */}
+        <nav className="bg-white/90 backdrop-blur-md border-b border-slate-200 py-3.5 px-4 sm:px-6 md:px-12 flex items-center justify-between gap-3 sticky top-0 z-50 shadow-sm">
           <div
             className="text-xl sm:text-2xl md:text-3xl font-black tracking-tight cursor-pointer flex-shrink-0 text-[#1e3a8a]"
             onClick={() => navigate('/')}
@@ -67,23 +74,46 @@ export default function LandingPage() {
             LESKD.ID
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={() => setModal('participant-login')}
-              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-[#1e3a8a] px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all border border-slate-200"
-            >
-              <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span>Masuk</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setModal('participant-register')}
-              className="flex items-center gap-1.5 bg-[#10b981] hover:bg-[#059669] text-white px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm shadow-emerald-600/20"
-            >
-              <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span>Buat Akun</span>
-            </button>
+          <div className="flex items-center gap-2 sm:gap-4 md:gap-5">
+            {/* Pintasan Navigasi Khusus Desktop */}
+            <div className="hidden md:flex items-center gap-6">
+              <button
+                type="button"
+                onClick={() => scrollToSection('program-kelas')}
+                className="text-sm font-semibold text-slate-600 hover:text-[#1e3a8a] transition-colors cursor-pointer"
+              >
+                Program Kelas
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('fitur-utama')}
+                className="text-sm font-semibold text-slate-600 hover:text-[#1e3a8a] transition-colors cursor-pointer"
+              >
+                Fitur
+              </button>
+            </div>
+
+            <span className="hidden md:block h-5 w-px bg-slate-200" />
+
+            {/* Aksi Akun Ringan (Tidak Berebut Fokus dengan CTA Utama di Hero) */}
+            <div className="flex items-center gap-1.5 sm:gap-2.5">
+              <button
+                type="button"
+                onClick={() => setModal('participant-login')}
+                className="flex items-center gap-1.5 text-slate-600 hover:text-[#1e3a8a] hover:bg-slate-100 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span>Masuk</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setModal('participant-register')}
+                className="flex items-center gap-1.5 bg-white hover:bg-emerald-50 text-[#059669] border-2 border-[#10b981] px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span>Buat Akun</span>
+              </button>
+            </div>
           </div>
         </nav>
 
@@ -98,7 +128,7 @@ export default function LandingPage() {
               className="lg:col-span-7 space-y-5"
             >
               <span className="inline-block bg-blue-100 text-[#1e3a8a] px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-widest border border-blue-200/50">
-                Platform Simulasi CAT &amp; Bimbel SKD
+                Platform Simulasi CAT & Bimbel SKD
               </span>
 
               <h1 className="text-3xl sm:text-5xl lg:text-[3.4rem] font-black text-slate-900 leading-[1.12] tracking-tight">
@@ -128,7 +158,7 @@ export default function LandingPage() {
               </div>
             </motion.div>
 
-            {/* BAGIAN KANAN: Kartu Utama Akses Akun Website (Fokus Buat Akun & Masuk) */}
+            {/* BAGIAN KANAN: Kartu Utama Akses Akun Website (1 Primary CTA Solid) */}
             <motion.div
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
@@ -177,13 +207,14 @@ export default function LandingPage() {
                     <p className="text-[11px] font-semibold text-slate-400">
                       Ingin mendaftar program bimbingan kelas intensif (Online / Offline)?
                     </p>
-                    <a
-                      href="#program-kelas"
-                      className="inline-flex items-center gap-1 text-xs font-bold text-[#1e3a8a] hover:underline"
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection('program-kelas')}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#1e3a8a] hover:underline cursor-pointer"
                     >
-                      Lihat Info &amp; Formulir Pendaftaran Kelas Bimbel
+                      Lihat Info & Formulir Pendaftaran Kelas Bimbel
                       <ArrowRight className="w-3.5 h-3.5" />
-                    </a>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -195,7 +226,7 @@ export default function LandingPage() {
         <section className="bg-white border-t border-slate-100 py-16 md:py-20">
           <div className="max-w-7xl mx-auto px-5 sm:px-6 md:px-12">
 
-            {/* 1. PENDAFTARAN KELAS BIMBEL INTENSIF (DIPINDAH KE POSISI ATAS) */}
+            {/* 1. PENDAFTARAN KELAS BIMBEL INTENSIF */}
             <div
               id="program-kelas"
               className="mb-16 md:mb-20 rounded-3xl bg-gradient-to-br from-[#1e3a8a] via-blue-800 to-slate-900 p-7 sm:p-10 text-white shadow-xl shadow-blue-900/15 relative overflow-hidden scroll-mt-24"
@@ -205,13 +236,13 @@ export default function LandingPage() {
                 <div className="lg:col-span-7 space-y-3">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-blue-100 text-[11px] font-extrabold uppercase tracking-wider">
                     <GraduationCap className="w-3.5 h-3.5" />
-                    Program Bimbingan Berbayar (Online &amp; Offline)
+                    Program Bimbingan Berbayar (Online & Offline)
                   </span>
                   <h2 className="text-2xl sm:text-3xl font-black leading-tight">
                     Ingin Daftar Kelas Bimbel Intensif SKD?
                   </h2>
                   <p className="text-blue-100/85 text-sm leading-relaxed max-w-xl">
-                    Khusus calon siswa yang ingin bergabung di kelas bimbingan intensif bersama tentor (sesi tatap muka / live Zoom, modul PDF, rekaman, &amp; drilling penuh), silakan isi formulir pendaftaran kelas resmi di samping.
+                    Khusus calon siswa yang ingin bergabung di kelas bimbingan intensif bersama tentor (sesi tatap muka / live Zoom, modul PDF, rekaman, & drilling penuh), silakan isi formulir pendaftaran kelas resmi di samping.
                   </p>
                 </div>
 
@@ -238,49 +269,51 @@ export default function LandingPage() {
               </div>
             </div>
 
-            {/* 2. FITUR UTAMA PLATFORM (DIPINDAH KE BAWAH PROGRAM KELAS) */}
-            <div className="mb-12 max-w-2xl">
-              <span className="text-[10px] font-black text-[#1e3a8a] uppercase tracking-widest block mb-2">
-                Sistem Terintegrasi
-              </span>
-              <h2 className="text-3xl font-black text-slate-900 mb-4">Fitur Utama Platform</h2>
-              <p className="text-slate-500 font-medium leading-relaxed">
-                Metode persiapan ujian modern yang dirancang sistematis untuk menghasilkan metrik belajar berbasis data, akurat, dan adaptif di HP maupun laptop.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-14">
-              {/* Kartu Fitur 1 */}
-              <div className="p-6 rounded-2xl border border-slate-100 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-900/5 transition-all bg-slate-50 hover:bg-white group cursor-default">
-                <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
-                  <ShieldCheck className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
-                </div>
-                <h4 className="font-bold text-slate-800 mb-2">CAT Engine Standar BKN</h4>
-                <p className="text-sm text-slate-500 leading-relaxed">
-                  Urutan resmi TWK–TIU–TKP, pembobotan TKP 1–5, rumus matematika jernih, dan auto-save agar aman meski sinyal tidak stabil.
+            {/* 2. FITUR UTAMA PLATFORM */}
+            <div id="fitur-utama" className="scroll-mt-24">
+              <div className="mb-12 max-w-2xl">
+                <span className="text-[10px] font-black text-[#1e3a8a] uppercase tracking-widest block mb-2">
+                  Sistem Terintegrasi
+                </span>
+                <h2 className="text-3xl font-black text-slate-900 mb-4">Fitur Utama Platform</h2>
+                <p className="text-slate-500 font-medium leading-relaxed">
+                  Metode persiapan ujian modern yang dirancang sistematis untuk menghasilkan metrik belajar berbasis data, akurat, dan adaptif di HP maupun laptop.
                 </p>
               </div>
 
-              {/* Kartu Fitur 2 */}
-              <div className="p-6 rounded-2xl border border-slate-100 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-900/5 transition-all bg-slate-50 hover:bg-white group cursor-default">
-                <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
-                  <BarChart3 className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-14">
+                {/* Kartu Fitur 1 */}
+                <div className="p-6 rounded-2xl border border-slate-100 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-900/5 transition-all bg-slate-50 hover:bg-white group cursor-default">
+                  <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
+                    <ShieldCheck className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
+                  </div>
+                  <h4 className="font-bold text-slate-800 mb-2">CAT Engine Standar BKN</h4>
+                  <p className="text-sm text-slate-500 leading-relaxed">
+                    Urutan resmi TWK–TIU–TKP, pembobotan TKP 1–5, rumus matematika jernih, dan auto-save agar aman meski sinyal tidak stabil.
+                  </p>
                 </div>
-                <h4 className="font-bold text-slate-800 mb-2">Peta Diagnostik &amp; Ritme Waktu</h4>
-                <p className="text-sm text-slate-500 leading-relaxed">
-                  Temukan bab yang masih lemah lewat grafik akurasi per sub-materi serta evaluasi kecepatan standar 54 detik/soal.
-                </p>
-              </div>
 
-              {/* Kartu Fitur 3 */}
-              <div className="p-6 rounded-2xl border border-slate-100 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-900/5 transition-all bg-slate-50 hover:bg-white group cursor-default">
-                <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
-                  <BookOpen className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
+                {/* Kartu Fitur 2 */}
+                <div className="p-6 rounded-2xl border border-slate-100 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-900/5 transition-all bg-slate-50 hover:bg-white group cursor-default">
+                  <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
+                    <BarChart3 className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
+                  </div>
+                  <h4 className="font-bold text-slate-800 mb-2">Peta Diagnostik & Ritme Waktu</h4>
+                  <p className="text-sm text-slate-500 leading-relaxed">
+                    Temukan bab yang masih lemah lewat grafik akurasi per sub-materi serta evaluasi kecepatan standar 54 detik/soal.
+                  </p>
                 </div>
-                <h4 className="font-bold text-slate-800 mb-2">Drilling HOTS &amp; Ruang Kelas</h4>
-                <p className="text-sm text-slate-500 leading-relaxed">
-                  Latihan terfokus per bab materi lengkap dengan pembahasan resmi, modul PDF, serta rekaman kelas dalam satu akun.
-                </p>
+
+                {/* Kartu Fitur 3 */}
+                <div className="p-6 rounded-2xl border border-slate-100 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-900/5 transition-all bg-slate-50 hover:bg-white group cursor-default">
+                  <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
+                    <BookOpen className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
+                  </div>
+                  <h4 className="font-bold text-slate-800 mb-2">Drilling HOTS & Ruang Kelas</h4>
+                  <p className="text-sm text-slate-500 leading-relaxed">
+                    Latihan terfokus per bab materi lengkap dengan pembahasan resmi, modul PDF, serta rekaman kelas dalam satu akun.
+                  </p>
+                </div>
               </div>
             </div>
 
