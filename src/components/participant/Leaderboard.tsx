@@ -5,13 +5,12 @@ import {
   Medal,
   Award,
   RefreshCw,
-  Target,
-  GraduationCap,
   ShieldCheck,
   Lock,
   CheckCircle2,
   Clock,
-  EyeOff
+  EyeOff,
+  GraduationCap
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
@@ -49,7 +48,6 @@ function normalizeGroups(groups?: string[] | null): string[] {
 
 export default function Leaderboard() {
   const { state } = useApp();
-  const [mode, setMode] = useState<'FULL' | 'TO_SUBKATEGORI'>('FULL');
   const [packageOptions, setPackageOptions] = useState<PackageOption[]>([]);
   const [selectedPkgId, setSelectedPkgId] = useState<string>('');
   const [rows, setRows] = useState<RpcLeaderboardRow[]>([]);
@@ -105,21 +103,16 @@ export default function Leaderboard() {
     setLoading(false);
   }
 
-  // Muat daftar paket (sekaligus status allow_review terbaru) + peringkat paket terpilih dalam 1 alur tanpa double-fetch
-  async function loadAll(activeMode = mode, preferredPkgId = selectedPkgId) {
+  // Muat khusus paket FULL SKD milik grup peserta + peringkat paket terpilih
+  async function loadAll(preferredPkgId: string = selectedPkgId) {
     const reqId = ++requestIdRef.current;
     setLoading(true);
 
     try {
-      const pkgTypes =
-        activeMode === 'FULL'
-          ? ['FULL', 'Full', 'full']
-          : ['TO_SUBKATEGORI', 'to_subkategori'];
-
       let pkgQuery = supabase
         .from('exam_packages')
         .select(SAFE_LEADERBOARD_PKG_COLUMNS)
-        .in('package_type', pkgTypes)
+        .in('package_type', ['FULL', 'Full', 'full'])
         .order('created_at', { ascending: false });
 
       if (!isAdmin) {
@@ -145,7 +138,7 @@ export default function Leaderboard() {
       if (reqId !== requestIdRef.current) return;
 
       if (pkgError) {
-        console.error('Gagal memuat daftar paket leaderboard:', pkgError);
+        console.error('Gagal memuat daftar paket Full SKD leaderboard:', pkgError);
         setPackageOptions([]);
         setSelectedPkgId('');
         setRows([]);
@@ -181,8 +174,8 @@ export default function Leaderboard() {
   }
 
   useEffect(() => {
-    loadAll(mode, '');
-  }, [mode, currentUserId, isAdmin]);
+    loadAll('');
+  }, [currentUserId, isAdmin]);
 
   const handleSelectPackage = async (nextPkgId: string) => {
     setSelectedPkgId(nextPkgId);
@@ -194,12 +187,6 @@ export default function Leaderboard() {
     await fetchRowsForPackage(chosenPkg, reqId);
   };
 
-  const handleModeSwitch = (nextMode: 'FULL' | 'TO_SUBKATEGORI') => {
-    if (nextMode === mode) return;
-    setMode(nextMode);
-  };
-
-  const isDrilling = mode === 'TO_SUBKATEGORI';
   const activePkg = packageOptions.find((p) => p.id === selectedPkgId);
   const isAdminPreviewingLocked = isAdmin && activePkg?.allow_review === false;
 
@@ -207,12 +194,10 @@ export default function Leaderboard() {
   const myEntry = currentUserId ? rows.find((r) => r.participant_id === currentUserId) : undefined;
   const isMyEntryOutsideTopTwenty = Boolean(myEntry && myEntry.rank > 20);
 
-  // Urutan podium klasik: Kiri (#2), Tengah (#1), Kanan (#3)
   const podiumOrder = topTwenty.length >= 3 ? [topTwenty[1], topTwenty[0], topTwenty[2]] : [];
   const podiumMeta = [
     {
       rank: 2,
-      label: 'Peringkat 2',
       Icon: Medal,
       topBar: 'bg-slate-400',
       cardClass: 'bg-white border-slate-200',
@@ -222,7 +207,6 @@ export default function Leaderboard() {
     },
     {
       rank: 1,
-      label: 'Peringkat 1',
       Icon: Trophy,
       topBar: 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500',
       cardClass: 'bg-gradient-to-b from-slate-50/90 to-white border-amber-300/90 shadow-md shadow-amber-900/5',
@@ -232,7 +216,6 @@ export default function Leaderboard() {
     },
     {
       rank: 3,
-      label: 'Peringkat 3',
       Icon: Award,
       topBar: 'bg-amber-700/75',
       cardClass: 'bg-white border-slate-200',
@@ -246,19 +229,15 @@ export default function Leaderboard() {
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200/90 overflow-hidden">
       {/* Executive Header */}
       <div className="bg-gradient-to-r from-slate-900 via-[#1e3a8a] to-slate-900 px-5 sm:px-6 py-5 text-white">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
+        <div className="flex items-start sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center flex-shrink-0">
-              {isDrilling ? (
-                <Target className="w-5 h-5 text-blue-200" />
-              ) : (
-                <Trophy className="w-5 h-5 text-amber-300" />
-              )}
+              <Trophy className="w-5 h-5 text-amber-300" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-white">
-                  Papan Peringkat Resmi
+                  Papan Peringkat Full SKD
                 </h2>
                 {isLockedForParticipant ? (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-300/30">
@@ -273,62 +252,29 @@ export default function Leaderboard() {
               </div>
               <p className="text-slate-300 text-xs flex items-center gap-1.5 mt-0.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-                <span>
-                  {isDrilling
-                    ? 'Skor percobaan pertama per paket drilling materi'
-                    : 'Skor percobaan pertama • Urutan seri standar BKN (Total → TKP → TIU → TWK)'}
-                </span>
+                <span>Skor percobaan pertama • Urutan seri standar BKN (Total → TKP → TIU → TWK)</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center justify-between sm:justify-end gap-2.5">
-            {/* Toggle Tab: Full SKD vs Sub-Kategori */}
-            <div className="flex bg-white/10 p-1 rounded-xl border border-white/15">
-              <button
-                type="button"
-                onClick={() => handleModeSwitch('FULL')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  !isDrilling
-                    ? 'bg-white text-[#1e3a8a] shadow-sm'
-                    : 'text-slate-200 hover:text-white'
-                }`}
-              >
-                <GraduationCap className="w-3.5 h-3.5" />
-                <span>Full SKD</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleModeSwitch('TO_SUBKATEGORI')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  isDrilling
-                    ? 'bg-white text-[#1e3a8a] shadow-sm'
-                    : 'text-slate-200 hover:text-white'
-                }`}
-              >
-                <Target className="w-3.5 h-3.5" />
-                <span>Sub-Kategori</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => loadAll(mode, selectedPkgId)}
-              disabled={loading}
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-slate-200 hover:text-white transition-colors disabled:opacity-50"
-              title="Muat Ulang Peringkat"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => loadAll(selectedPkgId)}
+            disabled={loading}
+            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-slate-200 hover:text-white transition-colors disabled:opacity-50 flex-shrink-0"
+            title="Muat Ulang Peringkat"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
 
-      {/* Pemilih Paket */}
+      {/* Pemilih Paket Full SKD */}
       {packageOptions.length > 0 && (
         <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            {isDrilling ? 'Pilih Paket Drilling:' : 'Pilih Paket Simulasi:'}
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+            <GraduationCap className="w-3.5 h-3.5 text-[#1e3a8a]" />
+            Pilih Paket Full SKD ({packageOptions.length}):
           </span>
           <select
             value={selectedPkgId}
@@ -378,7 +324,7 @@ export default function Leaderboard() {
           </p>
           <button
             type="button"
-            onClick={() => loadAll(mode, selectedPkgId)}
+            onClick={() => loadAll(selectedPkgId)}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-[#1e3a8a] text-white text-xs font-bold transition-colors shadow-sm"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -390,16 +336,20 @@ export default function Leaderboard() {
           <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-3">
             <Trophy className="w-6 h-6 text-slate-400" />
           </div>
-          <p className="text-slate-700 font-bold text-sm">Belum ada data peringkat untuk paket ini</p>
-          <p className="text-slate-400 text-xs mt-1">
-            {isDrilling
-              ? 'Selesaikan paket Drilling Sub-Kategori untuk menjadi yang pertama di papan peringkat.'
-              : 'Selesaikan Tryout Full SKD untuk mencatat skor Anda di papan peringkat resmi.'}
+          <p className="text-slate-700 font-bold text-sm">
+            {packageOptions.length === 0
+              ? 'Belum ada paket simulasi Full SKD untuk kelas Anda'
+              : `Belum ada data peringkat untuk "${activePkg?.name ?? 'paket ini'}"`}
+          </p>
+          <p className="text-slate-400 text-xs mt-1 max-w-md mx-auto leading-relaxed">
+            {packageOptions.length > 1
+              ? 'Pilih paket Full SKD lain pada daftar pilihan di atas untuk melihat papan peringkat sesi yang sudah dikerjakan.'
+              : 'Selesaikan simulasi Tryout Full SKD untuk mencatat skor Anda di papan peringkat resmi.'}
           </p>
         </div>
       ) : (
         <>
-          {/* Top 3 Podium (Kartu Eksekutif Metalik Halus) */}
+          {/* Top 3 Podium */}
           {podiumOrder.length === 3 && (
             <div className="px-5 sm:px-6 pt-6 pb-5 bg-slate-50/50 border-b border-slate-100">
               <div className="grid grid-cols-3 gap-2.5 sm:gap-4 items-end">
@@ -444,11 +394,9 @@ export default function Leaderboard() {
                           {entry.total_score}
                         </p>
 
-                        {!isDrilling && (
-                          <p className="hidden sm:block text-[10px] font-semibold text-slate-400 tabular-nums mt-1.5">
-                            TWK {entry.score_twk} · TIU {entry.score_tiu} · TKP {entry.score_tkp}
-                          </p>
-                        )}
+                        <p className="hidden sm:block text-[10px] font-semibold text-slate-400 tabular-nums mt-1.5">
+                          TWK {entry.score_twk} · TIU {entry.score_tiu} · TKP {entry.score_tkp}
+                        </p>
                       </div>
                     </motion.div>
                   );
@@ -468,21 +416,17 @@ export default function Leaderboard() {
                   <th className="px-4 sm:px-6 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                     Peserta
                   </th>
-                  {!isDrilling && (
-                    <>
-                      <th className="px-3 sm:px-4 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider text-center">
-                        TWK
-                      </th>
-                      <th className="px-3 sm:px-4 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider text-center">
-                        TIU
-                      </th>
-                      <th className="px-3 sm:px-4 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider text-center">
-                        TKP
-                      </th>
-                    </>
-                  )}
+                  <th className="px-3 sm:px-4 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider text-center">
+                    TWK
+                  </th>
+                  <th className="px-3 sm:px-4 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider text-center">
+                    TIU
+                  </th>
+                  <th className="px-3 sm:px-4 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider text-center">
+                    TKP
+                  </th>
                   <th className="px-4 sm:px-6 py-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider text-right">
-                    {isDrilling ? 'Skor' : 'Total'}
+                    Total
                   </th>
                 </tr>
               </thead>
@@ -539,37 +483,31 @@ export default function Leaderboard() {
                                 </span>
                               )}
                             </div>
-                            {!isDrilling && (
-                              <div className="mt-0.5">
-                                {entry.passed ? (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80">
-                                    <CheckCircle2 className="w-2.5 h-2.5" />
-                                    Lulus PG
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200/80">
-                                    Belum PG
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                            <div className="mt-0.5">
+                              {entry.passed ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                                  <CheckCircle2 className="w-2.5 h-2.5" />
+                                  Lulus PG
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200/80">
+                                  Belum PG
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
 
-                      {!isDrilling && (
-                        <>
-                          <td className="px-3 sm:px-4 py-3.5 text-center text-sm font-medium text-slate-600 tabular-nums">
-                            {entry.score_twk}
-                          </td>
-                          <td className="px-3 sm:px-4 py-3.5 text-center text-sm font-medium text-slate-600 tabular-nums">
-                            {entry.score_tiu}
-                          </td>
-                          <td className="px-3 sm:px-4 py-3.5 text-center text-sm font-medium text-slate-600 tabular-nums">
-                            {entry.score_tkp}
-                          </td>
-                        </>
-                      )}
+                      <td className="px-3 sm:px-4 py-3.5 text-center text-sm font-medium text-slate-600 tabular-nums">
+                        {entry.score_twk}
+                      </td>
+                      <td className="px-3 sm:px-4 py-3.5 text-center text-sm font-medium text-slate-600 tabular-nums">
+                        {entry.score_tiu}
+                      </td>
+                      <td className="px-3 sm:px-4 py-3.5 text-center text-sm font-medium text-slate-600 tabular-nums">
+                        {entry.score_tkp}
+                      </td>
 
                       <td className="px-4 sm:px-6 py-3.5 text-right">
                         <span className="text-sm font-extrabold text-[#1e3a8a] tabular-nums">
@@ -593,9 +531,7 @@ export default function Leaderboard() {
                 <div>
                   <p className="text-xs font-bold text-white">Posisi Peringkat Anda Saat Ini</p>
                   <p className="text-[11px] text-slate-300 tabular-nums">
-                    {!isDrilling
-                      ? `TWK ${myEntry.score_twk} • TIU ${myEntry.score_tiu} • TKP ${myEntry.score_tkp}`
-                      : 'Berdasarkan percobaan pertama pada paket ini'}
+                    TWK {myEntry.score_twk} • TIU {myEntry.score_tiu} • TKP {myEntry.score_tkp}
                   </p>
                 </div>
               </div>
