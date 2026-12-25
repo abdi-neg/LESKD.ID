@@ -58,14 +58,13 @@ export default function LandingPage() {
   return (
     <div className="min-h-screen bg-slate-50 font-sans antialiased selection:bg-blue-200 flex flex-col justify-between">
       <div>
-        {/* ─── HEADER NAVBAR (Mobile-First: Tombol Masuk & Buat Akun Tampil Jelas di HP) ─── */}
+        {/* ─── HEADER NAVBAR (Logo Biru Solid + Tombol Masuk & Buat Akun Jelas di HP) ─── */}
         <nav className="bg-white/90 backdrop-blur-md border-b border-slate-200 py-3.5 px-4 sm:px-6 md:px-12 flex items-center justify-between gap-2 sticky top-0 z-50 shadow-sm">
           <div
-            className="text-xl sm:text-2xl md:text-3xl font-black tracking-tight cursor-pointer flex-shrink-0"
+            className="text-xl sm:text-2xl md:text-3xl font-black tracking-tight cursor-pointer flex-shrink-0 text-[#1e3a8a]"
             onClick={() => navigate('/')}
           >
-            <span className="text-[#1e3a8a]">LESKD</span>
-            <span className="text-emerald-600">.ID</span>
+            LESKD.ID
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
@@ -99,7 +98,7 @@ export default function LandingPage() {
               className="lg:col-span-7 space-y-5"
             >
               <span className="inline-block bg-blue-100 text-[#1e3a8a] px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-widest border border-blue-200/50">
-                Platform Simulasi CAT & Bimbel SKD
+                Platform Simulasi CAT &amp; Bimbel SKD
               </span>
 
               <h1 className="text-3xl sm:text-5xl lg:text-[3.4rem] font-black text-slate-900 leading-[1.12] tracking-tight">
@@ -108,7 +107,7 @@ export default function LandingPage() {
               </h1>
 
               <p className="text-slate-500 text-base sm:text-lg leading-relaxed max-w-2xl font-medium">
-                Selamat datang di <strong className="text-slate-700">LESKD.ID</strong>, platform persiapan CPNS, Sekolah Kedinasan, dan PPPK. Dilengkapi simulasi CAT standar BKN, pemetaan diagnostik kelemahan per sub-materi, serta evaluasi kecepatan pengerjaan secara otomatis.
+                Selamat datang di <strong className="text-slate-700">LESKD.ID</strong>, platform persiapan seleksi CPNS dan Sekolah Kedinasan. Dilengkapi simulasi CAT standar BKN, pemetaan diagnostik kelemahan per sub-materi, serta evaluasi kecepatan pengerjaan secara otomatis.
               </p>
 
               {/* Sorotan Ringkas */}
@@ -182,7 +181,7 @@ export default function LandingPage() {
                       href="#program-kelas"
                       className="inline-flex items-center gap-1 text-xs font-bold text-[#1e3a8a] hover:underline"
                     >
-                      Lihat Info & Formulir Pendaftaran Kelas Bimbel
+                      Lihat Info &amp; Formulir Pendaftaran Kelas Bimbel
                       <ArrowRight className="w-3.5 h-3.5" />
                     </a>
                   </div>
@@ -192,9 +191,54 @@ export default function LandingPage() {
           </div>
         </main>
 
-        {/* ─── FITUR UTAMA PLATFORM ─── */}
+        {/* ─── BAGIAN KONTEN UTAMA (PROGRAM KELAS DI ATAS, FITUR UTAMA DI BAWAH) ─── */}
         <section className="bg-white border-t border-slate-100 py-16 md:py-20">
           <div className="max-w-7xl mx-auto px-5 sm:px-6 md:px-12">
+
+            {/* 1. PENDAFTARAN KELAS BIMBEL INTENSIF (DIPINDAH KE POSISI ATAS) */}
+            <div
+              id="program-kelas"
+              className="mb-16 md:mb-20 rounded-3xl bg-gradient-to-br from-[#1e3a8a] via-blue-800 to-slate-900 p-7 sm:p-10 text-white shadow-xl shadow-blue-900/15 relative overflow-hidden scroll-mt-24"
+            >
+              <div className="absolute -right-12 -top-12 w-56 h-56 bg-white/5 rounded-full blur-3xl pointer-events-none" />
+              <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                <div className="lg:col-span-7 space-y-3">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-blue-100 text-[11px] font-extrabold uppercase tracking-wider">
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    Program Bimbingan Berbayar (Online &amp; Offline)
+                  </span>
+                  <h2 className="text-2xl sm:text-3xl font-black leading-tight">
+                    Ingin Daftar Kelas Bimbel Intensif SKD?
+                  </h2>
+                  <p className="text-blue-100/85 text-sm leading-relaxed max-w-xl">
+                    Khusus calon siswa yang ingin bergabung di kelas bimbingan intensif bersama tentor (sesi tatap muka / live Zoom, modul PDF, rekaman, &amp; drilling penuh), silakan isi formulir pendaftaran kelas resmi di samping.
+                  </p>
+                </div>
+
+                <div className="lg:col-span-5 flex flex-col sm:flex-row lg:flex-col gap-3">
+                  <a
+                    href={LINKS.googleFormSignUp}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full bg-white hover:bg-blue-50 text-[#1e3a8a] font-extrabold py-3.5 px-5 rounded-xl flex items-center justify-center gap-2 transition-all shadow-md text-sm"
+                  >
+                    <span>Isi Formulir Pendaftaran Kelas</span>
+                    <ExternalLink className="w-4 h-4 flex-shrink-0" />
+                  </a>
+                  <a
+                    href={LINKS.whatsapp}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold py-3.5 px-5 rounded-xl flex items-center justify-center gap-2 transition-all text-sm"
+                  >
+                    <MessageCircle className="w-4 h-4 flex-shrink-0" />
+                    <span>Konsultasi Kelas via WhatsApp</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            {/* 2. FITUR UTAMA PLATFORM (DIPINDAH KE BAWAH PROGRAM KELAS) */}
             <div className="mb-12 max-w-2xl">
               <span className="text-[10px] font-black text-[#1e3a8a] uppercase tracking-widest block mb-2">
                 Sistem Terintegrasi
@@ -222,7 +266,7 @@ export default function LandingPage() {
                 <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
                   <BarChart3 className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
                 </div>
-                <h4 className="font-bold text-slate-800 mb-2">Peta Diagnostik & Ritme Waktu</h4>
+                <h4 className="font-bold text-slate-800 mb-2">Peta Diagnostik &amp; Ritme Waktu</h4>
                 <p className="text-sm text-slate-500 leading-relaxed">
                   Temukan bab yang masih lemah lewat grafik akurasi per sub-materi serta evaluasi kecepatan standar 54 detik/soal.
                 </p>
@@ -233,57 +277,14 @@ export default function LandingPage() {
                 <div className="w-12 h-12 bg-white border border-slate-200 rounded-xl flex items-center justify-center mb-5 group-hover:bg-blue-50 group-hover:border-blue-100 transition-colors">
                   <BookOpen className="w-6 h-6 text-slate-400 group-hover:text-blue-600" />
                 </div>
-                <h4 className="font-bold text-slate-800 mb-2">Drilling HOTS & Ruang Kelas</h4>
+                <h4 className="font-bold text-slate-800 mb-2">Drilling HOTS &amp; Ruang Kelas</h4>
                 <p className="text-sm text-slate-500 leading-relaxed">
                   Latihan terfokus per bab materi lengkap dengan pembahasan resmi, modul PDF, serta rekaman kelas dalam satu akun.
                 </p>
               </div>
             </div>
 
-            {/* ─── SEKSI TERPISAH: PENDAFTARAN KELAS BIMBEL INTENSIF (GOOGLE FORM & WA) ─── */}
-            <div
-              id="program-kelas"
-              className="mb-12 rounded-3xl bg-gradient-to-br from-[#1e3a8a] via-blue-800 to-slate-900 p-7 sm:p-10 text-white shadow-xl shadow-blue-900/15 relative overflow-hidden scroll-mt-24"
-            >
-              <div className="absolute -right-12 -top-12 w-56 h-56 bg-white/5 rounded-full blur-3xl pointer-events-none" />
-              <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-                <div className="lg:col-span-7 space-y-3">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-blue-100 text-[11px] font-extrabold uppercase tracking-wider">
-                    <GraduationCap className="w-3.5 h-3.5" />
-                    Program Bimbingan Berbayar (Online & Offline)
-                  </span>
-                  <h2 className="text-2xl sm:text-3xl font-black leading-tight">
-                    Ingin Daftar Kelas Bimbel Intensif SKD?
-                  </h2>
-                  <p className="text-blue-100/85 text-sm leading-relaxed max-w-xl">
-                    Khusus calon siswa yang ingin bergabung di kelas bimbingan intensif bersama tentor (sesi tatap muka / live Zoom, modul PDF, rekaman, & drilling penuh), silakan isi formulir pendaftaran kelas resmi di samping.
-                  </p>
-                </div>
-
-                <div className="lg:col-span-5 flex flex-col sm:flex-row lg:flex-col gap-3">
-                  <a
-                    href={LINKS.googleFormSignUp}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full bg-white hover:bg-blue-50 text-[#1e3a8a] font-extrabold py-3.5 px-5 rounded-xl flex items-center justify-center gap-2 transition-all shadow-md text-sm"
-                  >
-                    <span>Isi Formulir Pendaftaran Kelas</span>
-                    <ExternalLink className="w-4 h-4 flex-shrink-0" />
-                  </a>
-                  <a
-                    href={LINKS.whatsapp}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold py-3.5 px-5 rounded-xl flex items-center justify-center gap-2 transition-all text-sm"
-                  >
-                    <MessageCircle className="w-4 h-4 flex-shrink-0" />
-                    <span>Konsultasi Kelas via WhatsApp</span>
-                  </a>
-                </div>
-              </div>
-            </div>
-
-            {/* ─── KANAL KONSULTASI / SOSMED ─── */}
+            {/* 3. KANAL KONSULTASI / SOSMED */}
             <div className="bg-slate-50 rounded-2xl border border-slate-200 p-6 md:p-8 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
               <div className="md:col-span-5 text-left">
                 <h2 className="text-base md:text-lg font-bold text-slate-900 uppercase tracking-wide">Hubungi Layanan Informasi</h2>
