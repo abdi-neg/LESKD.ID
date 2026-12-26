@@ -9,6 +9,8 @@ import MathText from '../common/MathText';
 
 const OPTIONS: AnswerOption[] = ['A', 'B', 'C', 'D', 'E'];
 const MAX_VIOLATIONS = 3;
+const VIOLATION_STORAGE_PREFIX = 'leskd_exam_violations_';
+const RELOAD_GRACE_MS = 350;
 
 function isOptionImageUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -38,16 +40,58 @@ function getTkpSubCategoryLabel(
   return cleaned;
 }
 
+function readStoredViolations(sessionId?: string): number {
+  if (!sessionId || typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(`${VIOLATION_STORAGE_PREFIX}${sessionId}`);
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveStoredViolations(sessionId: string | undefined, count: number) {
+  if (!sessionId || typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(`${VIOLATION_STORAGE_PREFIX}${sessionId}`, String(count));
+  } catch {
+    // Abaikan jika storage penuh atau dibatasi browser
+  }
+}
+
+function cleanupOldViolationKeys(activeSessionId?: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    const activeKey = activeSessionId ? `${VIOLATION_STORAGE_PREFIX}${activeSessionId}` : '';
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(VIOLATION_STORAGE_PREFIX) && key !== activeKey) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Abaikan jika storage dibatasi
+  }
+}
+
 export function ExamEngine() {
   const { state, dispatch, submitExamSession } = useApp();
+  const session = state.examSession;
+  const sessionId = session?.id;
+
+  const initialViolations = readStoredViolations(sessionId);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [showCheatModal, setShowCheatModal] = useState(false);
-  const [violationCount, setViolationCount] = useState(0);
+  const [violationCount, setViolationCount] = useState(initialViolations);
   const [zoomImage, setZoomImage] = useState<{ url: string; label: string } | null>(null);
-  const violationsRef = useRef(0);
 
-  const session = state.examSession;
+  const violationsRef = useRef(initialViolations);
+  const autoSubmittedRef = useRef(false);
+  const isUnloadingRef = useRef(false);
+  const pendingViolationRef = useRef(false);
+  const violationTimerRef = useRef<number | null>(null);
 
   // ==================================================
   // 🧠 MESIN UTAMA: KALKULATOR DIAGNOSTIC ANALYTICS
@@ -93,6 +137,28 @@ export function ExamEngine() {
     setConfirmSubmit(false);
   }, [session, submitExamSession]);
 
+  // Simpan referensi handleSubmit terbaru agar listener anti-curang tidak dilepas-pasang setiap detik
+  const handleSubmitRef = useRef(handleSubmit);
+  handleSubmitRef.current = handleSubmit;
+
+  // Sinkronkan jumlah pelanggaran tersimpan saat sesi dimuat / dipulihkan pasca-refresh
+  useEffect(() => {
+    if (!sessionId) return;
+
+    cleanupOldViolationKeys(sessionId);
+    const stored = readStoredViolations(sessionId);
+    violationsRef.current = stored;
+    setViolationCount(stored);
+    autoSubmittedRef.current = false;
+    isUnloadingRef.current = false;
+    pendingViolationRef.current = false;
+
+    if (stored >= MAX_VIOLATIONS) {
+      autoSubmittedRef.current = true;
+      handleSubmitRef.current();
+    }
+  }, [sessionId]);
+
   // Tutup modal zoom otomatis jika berpindah nomor soal atau menekan Escape
   useEffect(() => {
     setZoomImage(null);
@@ -107,22 +173,78 @@ export function ExamEngine() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [zoomImage]);
 
+  // Deteksi anti-curang pindah tab/aplikasi yang kebal refresh (refresh tidak dihitung +1,
+  // namun hitungan pelanggaran lama tetap terkunci di localStorage)
   useEffect(() => {
+    if (!sessionId) return;
+
+    const clearPendingViolation = () => {
+      pendingViolationRef.current = false;
+      if (violationTimerRef.current !== null) {
+        window.clearTimeout(violationTimerRef.current);
+        violationTimerRef.current = null;
+      }
+    };
+
+    const commitViolation = () => {
+      if (autoSubmittedRef.current || isUnloadingRef.current) {
+        clearPendingViolation();
+        return;
+      }
+
+      clearPendingViolation();
+      const nextViolations = violationsRef.current + 1;
+      violationsRef.current = nextViolations;
+      setViolationCount(nextViolations);
+      saveStoredViolations(sessionId, nextViolations);
+
+      if (nextViolations >= MAX_VIOLATIONS) {
+        autoSubmittedRef.current = true;
+        handleSubmitRef.current();
+      } else {
+        setShowCheatModal(true);
+      }
+    };
+
+    const handleBeforeUnload = () => {
+      isUnloadingRef.current = true;
+      clearPendingViolation();
+    };
+
+    const handlePageHide = (e: PageTransitionEvent) => {
+      if (!e.persisted) {
+        isUnloadingRef.current = true;
+        clearPendingViolation();
+      }
+    };
+
+    const handlePageShow = () => {
+      isUnloadingRef.current = false;
+    };
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        const nextViolations = violationsRef.current + 1;
-        violationsRef.current = nextViolations;
-        setViolationCount(nextViolations);
-        if (nextViolations >= MAX_VIOLATIONS) {
-          handleSubmit();
-        } else {
-          setShowCheatModal(true);
+        if (autoSubmittedRef.current || isUnloadingRef.current || pendingViolationRef.current) {
+          return;
+        }
+        pendingViolationRef.current = true;
+        violationTimerRef.current = window.setTimeout(() => {
+          commitViolation();
+        }, RELOAD_GRACE_MS);
+      } else {
+        isUnloadingRef.current = false;
+        // Jika OS HP langsung membekukan timer saat pindah aplikasi, catat pelanggaran begitu peserta kembali
+        if (pendingViolationRef.current) {
+          commitViolation();
         }
       }
     };
 
     const blockEvent = (e: Event) => e.preventDefault();
 
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     document.addEventListener('contextmenu', blockEvent);
     document.addEventListener('copy', blockEvent);
@@ -130,13 +252,17 @@ export function ExamEngine() {
     document.addEventListener('selectstart', blockEvent);
 
     return () => {
+      clearPendingViolation();
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       document.removeEventListener('contextmenu', blockEvent);
       document.removeEventListener('copy', blockEvent);
       document.removeEventListener('cut', blockEvent);
       document.removeEventListener('selectstart', blockEvent);
     };
-  }, [handleSubmit]);
+  }, [sessionId]);
 
   function dismissCheatModal() {
     setShowCheatModal(false);
@@ -253,17 +379,29 @@ export function ExamEngine() {
                   </span>
                 )}
               </div>
-              <button
-                onClick={handleToggleMark}
-                className={`flex items-center gap-2 text-sm px-3 py-1.5 rounded-lg border transition-all ${
-                  currentAnswer?.isMarked
-                    ? 'bg-amber-50 border-amber-300 text-amber-700 font-medium'
-                    : 'border-gray-200 text-gray-500 hover:bg-gray-50'
-                }`}
-              >
-                <Flag className={`w-4 h-4 ${currentAnswer?.isMarked ? 'fill-amber-500 text-amber-500' : ''}`} />
-                <span>Ragu-Ragu</span>
-              </button>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {violationCount > 0 && (
+                  <span
+                    className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200"
+                    title="Total peringatan keamanan yang tercatat pada sesi ini"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>Peringatan {Math.min(violationCount, MAX_VIOLATIONS)}/{MAX_VIOLATIONS}</span>
+                  </span>
+                )}
+                <button
+                  onClick={handleToggleMark}
+                  className={`flex items-center gap-2 text-sm px-3 py-1.5 rounded-lg border transition-all ${
+                    currentAnswer?.isMarked
+                      ? 'bg-amber-50 border-amber-300 text-amber-700 font-medium'
+                      : 'border-gray-200 text-gray-500 hover:bg-gray-50'
+                  }`}
+                >
+                  <Flag className={`w-4 h-4 ${currentAnswer?.isMarked ? 'fill-amber-500 text-amber-500' : ''}`} />
+                  <span>Ragu-Ragu</span>
+                </button>
+              </div>
             </div>
 
             {/* AREA UTAMA TEKS SOAL & GAMBAR (TEKS DI ATAS GAMBAR + TAP-TO-ZOOM) */}
