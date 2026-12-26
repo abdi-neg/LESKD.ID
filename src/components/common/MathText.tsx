@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 
 interface KatexGlobal {
   renderToString: (tex: string, options?: Record<string, unknown>) => string;
@@ -9,6 +9,11 @@ interface MathSegment {
   content: string;
 }
 
+interface PlainMathToken {
+  text: string;
+  italic: boolean;
+}
+
 interface MathTextProps {
   text: string | null | undefined;
   className?: string;
@@ -16,6 +21,8 @@ interface MathTextProps {
 
 const KATEX_CSS_URL = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';
 const KATEX_JS_URL = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';
+
+const PLAIN_MATH_ALLOWED_RE = /^[0-9a-zA-Z\s.,;:()[\]+\-*/=<>%!?'"×÷±≤≥≠≈·−]+$/;
 
 function getKatex(): KatexGlobal | undefined {
   return (window as unknown as { katex?: KatexGlobal }).katex;
@@ -64,6 +71,59 @@ function ensureKatexLoaded(onReady: () => void) {
     script?.removeEventListener('load', handleLoad);
     window.clearInterval(timer);
   };
+}
+
+// Cek apakah isi $...$ hanya angka/variabel/operator sederhana yang aman dirender memakai font Sans-Serif UI.
+// Jika mengandung \frac, \sqrt, ^, _, {}, atau perintah LaTeX lain, kembalikan null agar tetap dirender KaTeX.
+function tryNormalizePlainInlineMath(raw: string): string | null {
+  if (/[\^_{}&~#]/.test(raw)) return null;
+
+  const normalized = raw
+    .replace(/\\%/g, '%')
+    .replace(/\\times(?![a-zA-Z])/g, '×')
+    .replace(/\\div(?![a-zA-Z])/g, '÷')
+    .replace(/\\pm(?![a-zA-Z])/g, '±')
+    .replace(/\\cdot(?![a-zA-Z])/g, '·')
+    .replace(/\\leq?(?![a-zA-Z])/g, '≤')
+    .replace(/\\geq?(?![a-zA-Z])/g, '≥')
+    .replace(/\\neq?(?![a-zA-Z])/g, '≠')
+    .replace(/\\approx(?![a-zA-Z])/g, '≈')
+    .replace(/\\(?:qquad|quad|[,;: ])/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (normalized.includes('\\')) return null;
+  if (!normalized) return '';
+  if (!PLAIN_MATH_ALLOWED_RE.test(normalized)) return null;
+
+  return normalized;
+}
+
+// Pisahkan variabel huruf tunggal (mis. p, x, y) agar tetap miring tipis, sedangkan angka & satuan (Rp, cm) tegak
+function tokenizePlainMath(text: string): PlainMathToken[] {
+  const tokens: PlainMathToken[] = [];
+  let i = 0;
+
+  while (i < text.length) {
+    if (/[a-zA-Z]/.test(text[i])) {
+      let j = i;
+      while (j < text.length && /[a-zA-Z]/.test(text[j])) {
+        j++;
+      }
+      const word = text.slice(i, j);
+      tokens.push({ text: word, italic: word.length === 1 });
+      i = j;
+    } else {
+      let j = i;
+      while (j < text.length && !/[a-zA-Z]/.test(text[j])) {
+        j++;
+      }
+      tokens.push({ text: text.slice(i, j), italic: false });
+      i = j;
+    }
+  }
+
+  return tokens;
 }
 
 // Tokenizer aman (tanpa regex lookbehind) untuk memisahkan teks biasa, $...$, dan $$...$$
@@ -150,19 +210,30 @@ function parseMathSegments(input: string): MathSegment[] {
 export default function MathText({ text, className = '' }: MathTextProps) {
   const safeText = typeof text === 'string' ? text : '';
   const hasMathSyntax = safeText.includes('$');
-  const [katexReady, setKatexReady] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? Boolean(getKatex()) : false
-  );
-
-  useEffect(() => {
-    if (!hasMathSyntax || katexReady) return;
-    return ensureKatexLoaded(() => setKatexReady(true));
-  }, [hasMathSyntax, katexReady]);
 
   const segments = useMemo(() => {
     if (!hasMathSyntax) return null;
     return parseMathSegments(safeText);
   }, [safeText, hasMathSyntax]);
+
+  // Hanya muat skrip KaTeX CDN bila benar-benar ada rumus kompleks (hemat kecepatan render di HP)
+  const needsKatex = useMemo(() => {
+    if (!segments) return false;
+    return segments.some(
+      (seg) =>
+        seg.type === 'display' ||
+        (seg.type === 'inline' && tryNormalizePlainInlineMath(seg.content) === null)
+    );
+  }, [segments]);
+
+  const [katexReady, setKatexReady] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean(getKatex()) : false
+  );
+
+  useEffect(() => {
+    if (!needsKatex || katexReady) return;
+    return ensureKatexLoaded(() => setKatexReady(true));
+  }, [needsKatex, katexReady]);
 
   if (!safeText) return null;
 
@@ -176,7 +247,27 @@ export default function MathText({ text, className = '' }: MathTextProps) {
     <span className={className}>
       {segments.map((seg, idx) => {
         if (seg.type === 'text') {
-          return <span key={idx}>{seg.content}</span>;
+          return <Fragment key={idx}>{seg.content}</Fragment>;
+        }
+
+        if (seg.type === 'inline') {
+          const plainNormalized = tryNormalizePlainInlineMath(seg.content);
+          if (plainNormalized !== null) {
+            const tokens = tokenizePlainMath(plainNormalized);
+            return (
+              <span key={idx}>
+                {tokens.map((tok, tIdx) =>
+                  tok.italic ? (
+                    <em key={tIdx} className="italic">
+                      {tok.text}
+                    </em>
+                  ) : (
+                    <Fragment key={tIdx}>{tok.text}</Fragment>
+                  )
+                )}
+              </span>
+            );
+          }
         }
 
         if (!katex) {
@@ -208,7 +299,7 @@ export default function MathText({ text, className = '' }: MathTextProps) {
           return (
             <span
               key={idx}
-              className="mx-0.5 align-baseline [&_.katex]:text-[1.06em]"
+              className="mx-[1px] align-baseline [&_.katex]:text-[1.05em]"
               dangerouslySetInnerHTML={{ __html: html }}
             />
           );
