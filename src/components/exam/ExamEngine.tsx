@@ -21,6 +21,23 @@ function isOptionImageUrl(raw: string): boolean {
   );
 }
 
+// Ambil label sub-kategori khusus soal TKP dengan pembersihan awalan duplikat & nilai kosong/'Umum'
+function getTkpSubCategoryLabel(
+  category?: string,
+  subCategory?: string,
+  subKategori?: string
+): string | null {
+  if (String(category || '').trim().toUpperCase() !== 'TKP') return null;
+
+  const raw = String(subCategory || subKategori || '').trim();
+  if (!raw) return null;
+
+  const cleaned = raw.replace(/^tkp\s*[-:–—]\s*/i, '').trim();
+  if (!cleaned || cleaned.toLowerCase() === 'umum' || cleaned === '-') return null;
+
+  return cleaned;
+}
+
 export function ExamEngine() {
   const { state, dispatch, submitExamSession } = useApp();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -132,6 +149,11 @@ export function ExamEngine() {
   if (!currentQuestion) return null;
 
   const currentAnswer = answers[currentQuestion.id];
+  const tkpSubCategory = getTkpSubCategoryLabel(
+    currentQuestion.category,
+    currentQuestion.sub_category,
+    currentQuestion.sub_kategori
+  );
 
   const totalQuestions = questions.length;
   const answeredCount = Object.values(answers).filter((a) => a.selectedAnswer).length;
@@ -225,6 +247,11 @@ export function ExamEngine() {
                 <span className={`text-xs px-2.5 py-1 rounded-full uppercase tracking-wider ${categoryColors[currentQuestion.category] || 'bg-gray-100 text-gray-700'}`}>
                   {currentQuestion.category}
                 </span>
+                {tkpSubCategory && (
+                  <span className="text-xs px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200/90 font-semibold">
+                    {tkpSubCategory}
+                  </span>
+                )}
               </div>
               <button
                 onClick={handleToggleMark}
@@ -468,7 +495,7 @@ export function ExamEngine() {
                 *Catatan: Jika batas maksimal pelanggaran terlampaui, lembar ujian Anda akan otomatis dikumpulkan paksa oleh server.
               </p>
               <div className="flex justify-end pt-2">
-                <button onClick={dismissCheatModal} className="w-full sm:w-auto bg-rose-600 hover:bg-rose-700 text-white px-5 py-2 rounded-xl text-sm font-semibold shadow-md transition-colors">Saya Mengerti &amp; Kembali Ujian</button>
+                <button onClick={dismissCheatModal} className="w-full sm:w-auto bg-rose-600 hover:bg-rose-700 text-white px-5 py-2 rounded-xl text-sm font-semibold shadow-md transition-colors">Saya Mengerti & Kembali Ujian</button>
               </div>
             </motion.div>
           </div>
