@@ -73,12 +73,17 @@ function ensureKatexLoaded(onReady: () => void) {
   };
 }
 
-// Cek apakah isi $...$ hanya angka/variabel/operator sederhana yang aman dirender memakai font Sans-Serif UI.
-// Jika mengandung \frac, \sqrt, ^, _, {}, atau perintah LaTeX lain, kembalikan null agar tetap dirender KaTeX.
+// Cek apakah isi $...$ hanya angka/variabel/operator sederhana (termasuk koma {,} & titik {.})
+// yang aman dirender memakai font Sans-Serif UI. Jika mengandung \frac, \sqrt, ^, _, dll.,
+// kembalikan null agar tetap dirender KaTeX.
 function tryNormalizePlainInlineMath(raw: string): string | null {
-  if (/[\^_{}&~#]/.test(raw)) return null;
+  const cleanedBraces = raw
+    .replace(/\{,\}/g, ',')
+    .replace(/\{\.\}/g, '.');
 
-  const normalized = raw
+  if (/[\^_{}&~#]/.test(cleanedBraces)) return null;
+
+  const normalized = cleanedBraces
     .replace(/\\%/g, '%')
     .replace(/\\times(?![a-zA-Z])/g, '×')
     .replace(/\\div(?![a-zA-Z])/g, '÷')
@@ -124,6 +129,34 @@ function tokenizePlainMath(text: string): PlainMathToken[] {
   }
 
   return tokens;
+}
+
+// Render KaTeX kompleks (pecahan, pangkat, akar) memakai font resmi KaTeX_SansSerif (\mathsf)
+// dengan pengaman fallback otomatis jika rumus mengandung lingkungan khusus (matriks/aligned/cases)
+function renderKatexSansSerif(katex: KatexGlobal, tex: string, isDisplay: boolean): string {
+  const hasUnsupportedEnvOrFont =
+    /\\begin\{|\\\\|&|\\(mathbf|mathit|mathcal|mathbb|mathfrak|mathscr|mathsf|mathrm)\b/.test(tex);
+
+  if (!hasUnsupportedEnvOrFont) {
+    try {
+      const sansTex = `\\mathsf{${tex.replace(/\\text\{/g, '\\textsf{')}}`;
+      return katex.renderToString(sansTex, {
+        displayMode: isDisplay,
+        throwOnError: true,
+        strict: 'ignore',
+        trust: false,
+      });
+    } catch {
+      // Fallback aman ke render standar bila ekspresi tidak kompatibel dengan \mathsf
+    }
+  }
+
+  return katex.renderToString(tex, {
+    displayMode: isDisplay,
+    throwOnError: false,
+    strict: 'ignore',
+    trust: false,
+  });
 }
 
 // Tokenizer aman (tanpa regex lookbehind) untuk memisahkan teks biasa, $...$, dan $$...$$
@@ -279,12 +312,7 @@ export default function MathText({ text, className = '' }: MathTextProps) {
         }
 
         try {
-          const html = katex.renderToString(seg.content, {
-            displayMode: seg.type === 'display',
-            throwOnError: false,
-            strict: 'ignore',
-            trust: false,
-          });
+          const html = renderKatexSansSerif(katex, seg.content, seg.type === 'display');
 
           if (seg.type === 'display') {
             return (
@@ -299,7 +327,7 @@ export default function MathText({ text, className = '' }: MathTextProps) {
           return (
             <span
               key={idx}
-              className="mx-[1px] align-baseline [&_.katex]:text-[1.05em]"
+              className="mx-[1px] align-baseline [&_.katex]:text-[1.03em]"
               dangerouslySetInnerHTML={{ __html: html }}
             />
           );
