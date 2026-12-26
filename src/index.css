@@ -2,6 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Proporsi rumus KaTeX kompleks agar selaras dengan teks Sans-Serif soal */
+.katex {
+  font-size: 1.05em;
+  color: inherit;
+}
+
 /* Menghapus warna cokelat pekat secara global di seluruh aplikasi */
 ::-webkit-scrollbar {
   width: 6px !important;
