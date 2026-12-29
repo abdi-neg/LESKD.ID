@@ -5,6 +5,7 @@ import {
   CheckCircle,
   XCircle,
   ArrowLeft,
+  ArrowRight,
   RotateCcw,
   TrendingUp,
   Target,
@@ -16,7 +17,8 @@ import {
   Zap,
   AlertTriangle,
   Award,
-  Lock
+  Lock,
+  Sparkles
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { EXAM_CONFIGS } from '../../data/mockData';
@@ -27,6 +29,7 @@ import DiagnosticReport from './DiagnosticReport';
 interface MistakeBadge {
   num: number;
   detail: string;
+  isTkp?: boolean;
 }
 
 interface VerifyTokenResponse {
@@ -38,6 +41,18 @@ interface VerifyTokenResponse {
 // Hanya ambil kolom metadata aman (TANPA kolom token) saat memulai ulang ujian
 const SAFE_PACKAGE_COLUMNS =
   'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, allow_review, allow_retake, created_at';
+
+// Isi dengan link WhatsApp Admin / Google Form pendaftaran Batch 2 untuk menampilkan banner promo khusus grup UMUM.
+// Biarkan string kosong ('') jika belum ingin menampilkan banner CTA.
+const BATCH2_CTA_URL: string = '';
+
+const PAID_CLASS_GROUPS = new Set([
+  'ONLINE_B1',
+  'ONLINE_B2',
+  'OFFLINE',
+  'KELAS_ONLINE',
+  'KELAS_OFFLINE',
+]);
 
 export function ExamResults() {
   const { state, dispatch, startExam } = useApp();
@@ -123,8 +138,8 @@ export function ExamResults() {
 
       let passed = scores.total >= config.passingScore;
       if (isSubKategori) {
-        const minTwk = twkCount >= 20 ? 65 : Math.ceil(twkCount * 5 * 0.65);
-        const minTiu = tiuCount >= 25 ? 80 : Math.ceil(tiuCount * 5 * 0.65);
+        const minTwk = twkCount >= 20 ? 65 : Math.ceil(twkCount * 5 * (65 / 150));
+        const minTiu = tiuCount >= 25 ? 80 : Math.ceil(tiuCount * 5 * (80 / 175));
         const minTkp = tkpCount >= 45 ? 166 : Math.ceil(tkpCount * 5 * (166 / 225));
         const passTwk = twkCount === 0 ? true : scores.twk >= minTwk;
         const passTiu = tiuCount === 0 ? true : scores.tiu >= minTiu;
@@ -197,6 +212,11 @@ export function ExamResults() {
   const twkCount = questions.filter((q) => q.category === 'TWK').length;
   const tiuCount = questions.filter((q) => q.category === 'TIU').length;
   const tkpCount = questions.filter((q) => q.category === 'TKP').length;
+  const nonTkpCount = twkCount + tiuCount;
+
+  const isPureTkpDrilling = isSubKategori && tkpCount > 0 && nonTkpCount === 0;
+  const isMixedWithTkp = isSubKategori && tkpCount > 0 && nonTkpCount > 0;
+  const isMiniTryoutMix = isSubKategori && twkCount > 0 && tiuCount > 0 && tkpCount > 0;
 
   const maxTotalScore = questions.length * 5;
   const accuracyPercentage = maxTotalScore > 0
@@ -236,20 +256,26 @@ export function ExamResults() {
         title: 'Menguasai Materi',
         badgeClass: 'bg-emerald-100 text-emerald-800',
         borderClass: 'border-emerald-200 bg-emerald-50/60',
-        advice: 'Pemahaman konsep sudah solid. Anda siap lanjut ke sub-materi berikutnya.'
+        advice: isMiniTryoutMix
+          ? 'Pemahaman dasar TWK, TIU, dan TKP sudah solid. Pertahankan ritme untuk simulasi 110 soal.'
+          : 'Pemahaman konsep sudah solid. Anda siap lanjut ke sub-materi berikutnya.'
       }
     : accuracyPercentage >= 60
       ? {
           title: 'Cukup Baik',
           badgeClass: 'bg-amber-100 text-amber-800',
           borderClass: 'border-amber-200 bg-amber-50/60',
-          advice: 'Bedah nomor yang meleset di bawah ini untuk menutup celah ketelitian.'
+          advice: isMiniTryoutMix
+            ? 'Pondasi cukup baik. Bedah nomor yang meleset di bawah ini untuk mendongkrak skor SKD Anda.'
+            : 'Bedah nomor yang meleset di bawah ini untuk menutup celah ketelitian.'
         }
       : {
           title: 'Perlu Penguatan Konsep',
           badgeClass: 'bg-rose-100 text-rose-800',
           borderClass: 'border-rose-200 bg-rose-50/60',
-          advice: 'Tinjau kembali konsep dasar bab ini melalui pembahasan lalu ulangi sesi drilling.'
+          advice: isMiniTryoutMix
+            ? 'Pelajari pembahasan tiap nomor di bawah ini dan perkuat konsep sub-materi yang masih lemah.'
+            : 'Tinjau kembali konsep dasar bab ini melalui pembahasan lalu ulangi sesi drilling.'
         };
 
   const tiuMax = isSubKategori ? tiuCount * 5 : EXAM_CONFIGS.TIU.questionCount * 5;
@@ -286,19 +312,17 @@ export function ExamResults() {
     if (q.category === 'TKP') {
       const pts = (q as any)[`points_${selected.toLowerCase()}`] ?? 0;
       if (pts <= 3) {
-        mistakeBadges.push({ num: qNumber, detail: `${pts}p` });
+        mistakeBadges.push({ num: qNumber, detail: `Poin ${pts}`, isTkp: true });
       }
     } else {
       if (selected === q.correct_answer) {
         correctCount++;
       } else {
         wrongCount++;
-        mistakeBadges.push({ num: qNumber, detail: selected });
+        mistakeBadges.push({ num: qNumber, detail: selected, isTkp: false });
       }
     }
   });
-
-  const isPureTkpDrilling = isSubKategori && tkpCount > 0 && twkCount === 0 && tiuCount === 0;
 
   const currentDiagnostic = (() => {
     const breakdown: Record<string, { correct: number; total: number; percentage: number }> = {};
@@ -335,8 +359,8 @@ export function ExamResults() {
   const showDiagnosticChart = isSubKategori ? subTopicCount > 1 : true;
 
   const allCategoryStats = [
-    { key: 'TIU', count: tiuCount, score: scores.tiu, max: tiuMax, threshold: tiuThreshold, color: 'bg-blue-500', lightColor: 'bg-blue-100', textColor: 'text-blue-700' },
     { key: 'TWK', count: twkCount, score: scores.twk, max: twkMax, threshold: twkThreshold, color: 'bg-emerald-500', lightColor: 'bg-emerald-100', textColor: 'text-emerald-700' },
+    { key: 'TIU', count: tiuCount, score: scores.tiu, max: tiuMax, threshold: tiuThreshold, color: 'bg-blue-500', lightColor: 'bg-blue-100', textColor: 'text-blue-700' },
     { key: 'TKP', count: tkpCount, score: scores.tkp, max: tkpMax, threshold: tkpThreshold, color: 'bg-amber-500', lightColor: 'bg-amber-100', textColor: 'text-amber-700' },
   ];
 
@@ -360,6 +384,15 @@ export function ExamResults() {
     : passed
       ? 'bg-gradient-to-br from-[#10b981] to-emerald-600'
       : 'bg-gradient-to-br from-[#1e3a8a] to-blue-700';
+
+  const userGroups: string[] = Array.isArray((profile as any)?.access_groups)
+    ? (profile as any).access_groups.map((g: any) => String(g).toUpperCase())
+    : [];
+  const isPaidClassMember = userGroups.some((g) => PAID_CLASS_GROUPS.has(g));
+  const showBatch2Cta =
+    Boolean(BATCH2_CTA_URL) &&
+    profile?.role === 'participant' &&
+    !isPaidClassMember;
 
   const handleCloseTokenModal = () => {
     if (isValidating) return;
@@ -448,13 +481,19 @@ export function ExamResults() {
     dispatch({ type: 'OPEN_REVIEW', payload: savedResultId });
   };
 
+  const secondMiniCard = isPureTkpDrilling
+    ? { label: 'Terjawab', value: `${totalAnswered}/${questions.length}` }
+    : isMixedWithTkp
+      ? { label: 'Benar (TWK+TIU)', value: `${correctCount}/${nonTkpCount}` }
+      : { label: 'Benar', value: `${correctCount}/${questions.length}` };
+
   const miniStatsCards = isSubKategori
     ? [
         { icon: Percent, label: 'Tingkat Akurasi', value: `${accuracyPercentage}%`, color: 'text-purple-600', bg: 'bg-purple-50' },
         {
           icon: CheckCircle,
-          label: isPureTkpDrilling ? 'Terjawab' : 'Benar',
-          value: isPureTkpDrilling ? `${totalAnswered}/${questions.length}` : `${correctCount}/${questions.length}`,
+          label: secondMiniCard.label,
+          value: secondMiniCard.value,
           color: 'text-[#10b981]',
           bg: 'bg-emerald-50'
         },
@@ -493,7 +532,7 @@ export function ExamResults() {
             </div>
             {isSubKategori && (
               <span className="inline-block bg-white/20 text-white text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full mb-2">
-                Drilling Sub-Kategori
+                {isMiniTryoutMix ? 'Mini Tryout SKD' : 'Drilling Sub-Kategori'}
               </span>
             )}
             <h1 className="text-3xl font-bold mb-1">{scores.total}</h1>
@@ -502,7 +541,8 @@ export function ExamResults() {
             {isSubKategori ? (
               <>
                 <span className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-sm font-semibold bg-white text-purple-700 shadow-sm">
-                  <CheckCircle className="w-4 h-4" /> SELESAI DRILLING
+                  <CheckCircle className="w-4 h-4" />
+                  {isMiniTryoutMix ? 'SELESAI MINI TRYOUT' : 'SELESAI DRILLING'}
                 </span>
                 <p className="text-white/85 text-xs mt-2.5 font-medium">
                   Tingkat Akurasi: <span className="font-bold text-white">{accuracyPercentage}%</span> (dari {maxTotalScore} poin maksimal)
@@ -545,7 +585,7 @@ export function ExamResults() {
           ))}
         </motion.div>
 
-        {/* Evaluasi Taktis Khusus Drilling Sub-Kategori */}
+        {/* Evaluasi Taktis Khusus Drilling Sub-Kategori & Mini Tryout Campuran */}
         {isSubKategori && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
@@ -556,7 +596,7 @@ export function ExamResults() {
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h2 className="font-bold text-gray-800 flex items-center gap-2">
                 <Zap className="w-5 h-5 text-purple-600" />
-                Evaluasi Taktis Drilling
+                {isMiniTryoutMix ? 'Evaluasi Taktis Mini Tryout' : 'Evaluasi Taktis Drilling'}
               </h2>
               <span className="text-xs text-gray-400 font-medium">
                 Durasi total: {formattedTotalTime}
@@ -567,7 +607,8 @@ export function ExamResults() {
               <div className={`rounded-2xl border p-4 ${masteryEvaluation.borderClass}`}>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
-                    <Award className="w-4 h-4 text-purple-600" /> Penguasaan Bab
+                    <Award className="w-4 h-4 text-purple-600" />
+                    {isMiniTryoutMix ? 'Penguasaan SKD' : 'Penguasaan Bab'}
                   </span>
                   <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${masteryEvaluation.badgeClass}`}>
                     {masteryEvaluation.title}
@@ -599,7 +640,7 @@ export function ExamResults() {
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4 text-amber-500" />
-                    {isPureTkpDrilling ? 'Nomor Belum Optimal (Poin <= 3)' : 'Prioritas Nomor Perlu Dibahas'}
+                    {isPureTkpDrilling ? 'Nomor Belum Optimal (Poin 1–3)' : 'Prioritas Nomor Perlu Dibahas'}
                   </span>
                   <span className="text-xs font-semibold text-gray-400">
                     {mistakeBadges.length + unansweredNumbers.length} butir
@@ -619,8 +660,8 @@ export function ExamResults() {
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200"
                       >
                         <span>No. {item.num}</span>
-                        <span className="text-[10px] font-semibold bg-rose-100 px-1.5 py-0.2 rounded">
-                          {isPureTkpDrilling ? item.detail : `Jawab ${item.detail}`}
+                        <span className="text-[10px] font-semibold bg-rose-100 px-1.5 py-0.5 rounded">
+                          {item.isTkp ? item.detail : `Jawab ${item.detail}`}
                         </span>
                       </span>
                     ))}
@@ -705,6 +746,41 @@ export function ExamResults() {
             transition={{ delay: 0.25 }}
           >
             <DiagnosticReport questions={questions} answers={answers} />
+          </motion.div>
+        )}
+
+        {/* Banner Promo Kelas Online Batch 2 (Khusus Peserta Grup UMUM jika BATCH2_CTA_URL diisi) */}
+        {showBatch2Cta && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.28 }}
+            className="rounded-3xl bg-gradient-to-br from-[#1e3a8a] via-indigo-900 to-slate-900 text-white p-6 shadow-md border border-indigo-700/40 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1.5 bg-amber-400/20 text-amber-300 border border-amber-400/30 text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Kelas Online Intensif Batch 2
+                </span>
+                <h3 className="text-lg sm:text-xl font-extrabold leading-snug pt-1">
+                  Siap Dongkrak Skor TWK, TIU & TKP Bareng Tentor?
+                </h3>
+                <p className="text-xs sm:text-sm text-indigo-100/90 leading-relaxed">
+                  12x Live Zoom interaktif, 4x Tryout CAT Full SKD, drilling soal HOTS per sub-materi, modul PDF, & rekaman kelas. Mulai <strong>4 Januari 2027</strong> (pendaftaran ditutup 3 Januari).
+                </p>
+              </div>
+            </div>
+
+            <a
+              href={BATCH2_CTA_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm"
+            >
+              <span>Daftar / Tanya Info Kelas Batch 2</span>
+              <ArrowRight className="w-4 h-4" />
+            </a>
           </motion.div>
         )}
 
