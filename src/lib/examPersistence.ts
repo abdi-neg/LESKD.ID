@@ -10,6 +10,7 @@ interface PersistedExam {
   answers: ExamSession['answers'];
   timeRemaining: number;
   initialTimeSeconds?: number;
+  clockOffsetMs?: number;
   currentQuestionIndex: number;
   startedAt: string;
 }
@@ -60,6 +61,11 @@ export function saveExamProgress(session: ExamSession) {
     ? new Date().toISOString()
     : parsedStart.toISOString();
 
+  const safeOffset =
+    typeof sessionAny.clockOffsetMs === 'number' && Number.isFinite(sessionAny.clockOffsetMs)
+      ? sessionAny.clockOffsetMs
+      : 0;
+
   const data: PersistedExam = {
     sessionId: session.id,
     resultId: sessionAny.resultId,
@@ -70,6 +76,7 @@ export function saveExamProgress(session: ExamSession) {
     answers: session.answers,
     timeRemaining: session.timeRemaining,
     initialTimeSeconds: sessionAny.initialTimeSeconds,
+    clockOffsetMs: safeOffset,
     currentQuestionIndex: session.currentQuestionIndex,
     startedAt: startedAtIso,
   };
