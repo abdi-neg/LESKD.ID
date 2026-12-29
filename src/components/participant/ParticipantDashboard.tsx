@@ -16,12 +16,19 @@ import {
   AlertCircle,
   Video,
   ClipboardList,
-  BookOpen
+  BookOpen,
+  MessageCircle,
+  ExternalLink
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { supabase } from '../../lib/supabase';
+import {
+  COMMUNITY_LINKS,
+  isEligibleForPublicCommunity,
+  normalizeAccessGroups
+} from '../../config/communityLinks';
 import ExamCards from './ExamCards';
 import Leaderboard from './Leaderboard';
 import ExamHistory from './ExamHistory';
@@ -36,14 +43,6 @@ const normalizeQuestionData = (q: any) => {
     sub_kategori: rawSub
   };
 };
-
-function normalizeGroups(groups?: string[] | null): string[] {
-  if (!Array.isArray(groups) || groups.length === 0) return ['UMUM'];
-  const cleaned = Array.from(
-    new Set(groups.map((g) => String(g).trim().toUpperCase()).filter(Boolean))
-  );
-  return cleaned.length > 0 ? cleaned : ['UMUM'];
-}
 
 function generateGlobalSnapshot(examHistory: any[]) {
   const globalQuestions: any[] = [];
@@ -93,7 +92,7 @@ export default function ParticipantDashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [userGroups, setUserGroups] = useState<string[]>(() =>
-    normalizeGroups(profile?.access_groups)
+    normalizeAccessGroups(profile?.access_groups)
   );
 
   const [showHistory, setShowHistory] = useState(searchParams.get('history') === '1');
@@ -106,13 +105,13 @@ export default function ParticipantDashboard() {
   const [globalSnapshot, setGlobalSnapshot] = useState<any>(null);
   const [loadingGlobal, setLoadingGlobal] = useState(false);
 
-  const profileGroupsKey = normalizeGroups(profile?.access_groups).join(',');
+  const profileGroupsKey = normalizeAccessGroups(profile?.access_groups).join(',');
 
   // Sinkronkan dari state profile saat grup berubah di memori
   useEffect(() => {
     if (!profile?.id) return;
     if (Array.isArray(profile.access_groups) && profile.access_groups.length > 0) {
-      setUserGroups(normalizeGroups(profile.access_groups));
+      setUserGroups(normalizeAccessGroups(profile.access_groups));
     }
   }, [profile?.id, profileGroupsKey]);
 
@@ -129,7 +128,7 @@ export default function ParticipantDashboard() {
         .maybeSingle();
 
       if (isMounted && Array.isArray(profData?.access_groups) && profData.access_groups.length > 0) {
-        setUserGroups(normalizeGroups(profData.access_groups));
+        setUserGroups(normalizeAccessGroups(profData.access_groups));
       }
     })();
 
@@ -143,6 +142,11 @@ export default function ParticipantDashboard() {
   const hasOfflineGroup = userGroups.some((g) => g.startsWith('OFFLINE'));
   const isMitraOnly = userGroups.length > 0 && userGroups.every((g) => g === 'MITRA');
   const isOfflineOnly = hasOfflineGroup && !hasOnlineGroup;
+
+  // Banner Komunitas WA hanya untuk peserta UMUM (non-kelas berbayar & non-MITRA)
+  const showPublicWaBanner =
+    Boolean(COMMUNITY_LINKS.waGroupUrl) &&
+    isEligibleForPublicCommunity(userGroups, profile?.role);
 
   // Akun murni MITRA dikunci ke tab 'tryout' agar tidak melihat tab Ruang Kelas / promo internal
   const activeDashboardTab =
@@ -457,6 +461,42 @@ export default function ParticipantDashboard() {
                 </div>
                 <ExamCards />
               </section>
+
+              {/* SLIM BANNER KOMUNITAS WA (KHUSUS PESERTA GRUP UMUM) */}
+              {showPublicWaBanner && (
+                <section>
+                  <div className="bg-gradient-to-r from-emerald-50 via-white to-teal-50/70 border border-emerald-200/80 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                    <div className="flex items-start sm:items-center gap-3.5">
+                      <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm shadow-emerald-600/20">
+                        <MessageCircle className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                            Grup WA: {COMMUNITY_LINKS.waGroupName}
+                          </h3>
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            Gratis
+                          </span>
+                        </div>
+                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          Dapatkan informasi jadwal Tryout Akbar gratis, token latihan terbaru, &amp; update seleksi CPNS/Kedinasan langsung dari tim LESKD.ID.
+                        </p>
+                      </div>
+                    </div>
+
+                    <a
+                      href={COMMUNITY_LINKS.waGroupUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full sm:w-auto flex-shrink-0 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors shadow-sm"
+                    >
+                      <span>Gabung Grup WA</span>
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
+                  </div>
+                </section>
+              )}
 
               {/* HISTORY SECTION */}
               <section className="space-y-4 pt-4">
