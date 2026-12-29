@@ -35,8 +35,38 @@ const initialState: AppState = {
 };
 
 const ACTIVE_INITIAL_SECONDS_KEY = 'active_exam_initial_seconds';
+const ACTIVE_CLOCK_OFFSET_KEY = 'active_exam_clock_offset_ms';
 const LIVE_SYNC_INTERVAL_MS = 25000;
 let isStartingExam = false;
+
+function readStoredClockOffsetMs(): number {
+  try {
+    const raw = localStorage.getItem(ACTIVE_CLOCK_OFFSET_KEY);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveStoredClockOffsetMs(offsetMs: number) {
+  try {
+    if (Number.isFinite(offsetMs)) {
+      localStorage.setItem(ACTIVE_CLOCK_OFFSET_KEY, String(Math.round(offsetMs)));
+    }
+  } catch {
+    // Abaikan jika storage dibatasi
+  }
+}
+
+function computeServerNowMs(clockOffsetMs?: number | null): number {
+  const offset =
+    typeof clockOffsetMs === 'number' && Number.isFinite(clockOffsetMs)
+      ? clockOffsetMs
+      : readStoredClockOffsetMs();
+  return Date.now() + offset;
+}
 
 function getAnswersSignature(session: ExamSession): string {
   return session.questions
@@ -71,11 +101,15 @@ function resolveInitialSeconds(
   return fallbackMinutes * 60;
 }
 
-function computeWallClockRemaining(startedAt: Date | string | undefined, initialSeconds: number): number {
+function computeWallClockRemaining(
+  startedAt: Date | string | undefined,
+  initialSeconds: number,
+  clockOffsetMs?: number | null
+): number {
   if (!startedAt) return initialSeconds;
   const startMs = new Date(startedAt).getTime();
   if (Number.isNaN(startMs)) return initialSeconds;
-  const elapsed = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+  const elapsed = Math.max(0, Math.floor((computeServerNowMs(clockOffsetMs) - startMs) / 1000));
   return Math.max(0, initialSeconds - elapsed);
 }
 
@@ -87,6 +121,7 @@ function clearLocalExamArtifacts(sessionId?: string | null) {
   }
   localStorage.removeItem('active_db_result_id');
   localStorage.removeItem(ACTIVE_INITIAL_SECONDS_KEY);
+  localStorage.removeItem(ACTIVE_CLOCK_OFFSET_KEY);
 
   const savedView = localStorage.getItem('leskd_saved_view');
   if (savedView === 'exam-engine' || savedView === 'exam-results') {
@@ -230,6 +265,7 @@ function buildSession(examType: ExamType, questions: Question[], pkg?: ExamPacka
     currentQuestionIndex: 0,
     timeRemaining: initialSeconds,
     initialTimeSeconds: initialSeconds,
+    clockOffsetMs: 0,
     status: 'in_progress',
     startedAt: new Date(),
   } as ExamSession;
@@ -384,10 +420,16 @@ function appReducer(state: AppState, action: AppAction): AppState {
         : state;
     case 'TICK_TIMER': {
       if (!state.examSession || state.examSession.status !== 'in_progress') return state;
-      const initialSec = (state.examSession as any).initialTimeSeconds;
+      const sessionAny = state.examSession as any;
+      const initialSec = sessionAny.initialTimeSeconds;
+      const clockOffsetMs =
+        typeof sessionAny.clockOffsetMs === 'number'
+          ? sessionAny.clockOffsetMs
+          : readStoredClockOffsetMs();
+
       const nextRemaining =
         typeof initialSec === 'number' && initialSec > 0 && state.examSession.startedAt
-          ? computeWallClockRemaining(state.examSession.startedAt, initialSec)
+          ? computeWallClockRemaining(state.examSession.startedAt, initialSec, clockOffsetMs)
           : Math.max(0, state.examSession.timeRemaining - 1);
 
       if (nextRemaining === state.examSession.timeRemaining) return state;
@@ -478,8 +520,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       null,
       (latest as any).initialTimeSeconds
     );
-    const startedTimeMs = latest.startedAt ? new Date(latest.startedAt).getTime() : Date.now();
-    const elapsedFromStart = Math.max(0, Math.floor((Date.now() - startedTimeMs) / 1000));
+    const nowServerMs = computeServerNowMs((latest as any).clockOffsetMs);
+    const startedTimeMs = latest.startedAt ? new Date(latest.startedAt).getTime() : nowServerMs;
+    const elapsedFromStart = Math.max(0, Math.floor((nowServerMs - startedTimeMs) / 1000));
     const durationUsed = Math.min(initialSec, elapsedFromStart);
 
     lastSyncedSignatureRef.current = currentSignature;
@@ -633,7 +676,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [state.examSession?.timeRemaining, state.examSession?.answers]);
 
-  // Timer berbasis waktu nyata + langsung sinkron ketika tab HP/browser kembali aktif
+  // Timer berbasis waktu nyata (terkalibrasi jam server) + sinkron ketika tab kembali aktif
   useEffect(() => {
     if (!state.examSession || state.examSession.status !== 'in_progress') return;
 
@@ -717,6 +760,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .eq('participant_id', user.id)
         .eq('status', 'in_progress');
 
+      // Catat titik tengah waktu lokal di sekitar INSERT untuk menghitung selisih jam server
+      const beforeInsertMs = Date.now();
       const { data: newRow, error: insertErr } = await supabase
         .from('exam_results')
         .insert({
@@ -735,21 +780,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
           status: 'in_progress',
           started_at: session.startedAt ? new Date(session.startedAt).toISOString() : new Date().toISOString(),
         })
-        .select()
+        .select('id, started_at')
         .single();
+      const afterInsertMs = Date.now();
 
       if (insertErr) throw insertErr;
       const finalDbRow = newRow;
+
+      // Trigger Postgres otomatis mengisi started_at = NOW() (jam server)
+      const serverStartIso = finalDbRow.started_at || new Date().toISOString();
+      const serverStartMs = new Date(serverStartIso).getTime();
+      const clientMidpointMs = Math.round((beforeInsertMs + afterInsertMs) / 2);
+      const clockOffsetMs = Number.isNaN(serverStartMs) ? 0 : serverStartMs - clientMidpointMs;
+      const authoritativeStartedAt = Number.isNaN(serverStartMs) ? new Date() : new Date(serverStartMs);
 
       const sessionWithResultId = {
         ...session,
         resultId: finalDbRow.id,
         userName: state.profile?.full_name || user.email,
         packageType: pkg?.package_type || examType,
+        startedAt: authoritativeStartedAt,
+        clockOffsetMs,
       };
 
       localStorage.setItem('active_db_result_id', finalDbRow.id);
       localStorage.setItem(ACTIVE_INITIAL_SECONDS_KEY, String((session as any).initialTimeSeconds || session.timeRemaining));
+      saveStoredClockOffsetMs(clockOffsetMs);
       saveExamProgress(sessionWithResultId);
       dispatch({ type: 'RESUME_EXAM', payload: sessionWithResultId });
     } catch (err) {
@@ -831,8 +887,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         null,
         (session as any).initialTimeSeconds
       );
-      const startedTimeMs = session.startedAt ? new Date(session.startedAt).getTime() : Date.now();
-      const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedTimeMs) / 1000));
+      const nowServerMs = computeServerNowMs((session as any).clockOffsetMs);
+      const startedTimeMs = session.startedAt ? new Date(session.startedAt).getTime() : nowServerMs;
+      const elapsedSeconds = Math.max(0, Math.floor((nowServerMs - startedTimeMs) / 1000));
       const finalDurationSeconds = Math.min(initialSec, elapsedSeconds);
 
       const completedPayload = {
@@ -843,7 +900,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         questions_correct: scores.correctCount,
         passed: isPassed,
         status: 'completed',
-        completed_at: new Date().toISOString(),
+        completed_at: new Date(nowServerMs).toISOString(),
         duration_seconds: finalDurationSeconds,
         review_snapshot: JSON.stringify(snapshotPayload),
         diagnostic_breakdown: finalDiagnostic,
@@ -853,12 +910,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .from('exam_results')
         .update(completedPayload)
         .eq('id', dbResultId)
-        .select('id')
+        .select('id, started_at, completed_at, duration_seconds')
         .maybeSingle();
 
       if (error) throw error;
 
       let finalSavedResultId = dbResultId;
+      let serverStartedAtIso: string | null = updatedRow?.started_at ?? null;
+      let serverCompletedAtIso: string | null = updatedRow?.completed_at ?? null;
 
       // Pengaman anti silent-failure: jika baris in_progress terlanjur dibersihkan Admin,
       // simpan hasil akhir sebagai baris baru agar jawaban peserta tetap terekam aman.
@@ -875,15 +934,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
             package_id: session.packageId || null,
             package_name: session.packageName || 'Tryout Full SKD',
             questions_total: session.questions.length,
-            started_at: session.startedAt ? new Date(session.startedAt).toISOString() : new Date().toISOString(),
+            started_at: session.startedAt ? new Date(session.startedAt).toISOString() : new Date(nowServerMs).toISOString(),
             ...completedPayload,
           })
-          .select('id')
+          .select('id, started_at, completed_at, duration_seconds')
           .single();
 
         if (fallbackInsertErr) throw fallbackInsertErr;
         if (fallbackRow?.id) {
           finalSavedResultId = fallbackRow.id;
+          serverStartedAtIso = fallbackRow.started_at ?? serverStartedAtIso;
+          serverCompletedAtIso = fallbackRow.completed_at ?? serverCompletedAtIso;
         }
       }
 
@@ -893,7 +954,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...session,
         resultId: finalSavedResultId,
         status: 'completed',
-        completedAt: new Date(),
+        startedAt: serverStartedAtIso ? new Date(serverStartedAtIso) : session.startedAt,
+        completedAt: serverCompletedAtIso ? new Date(serverCompletedAtIso) : new Date(nowServerMs),
         scores,
       } as ExamSession;
 
@@ -926,7 +988,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  // Inisialisasi sesi 1x saat mount + validasi database & waktu nyata sebelum RESUME_EXAM
+  // Inisialisasi sesi 1x saat mount + validasi database & jam server sebelum RESUME_EXAM
   useEffect(() => {
     let isMounted = true;
 
@@ -946,13 +1008,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // 1. Cek apakah baris sesi masih ada dan benar-benar berstatus in_progress di Supabase
-      const { data: dbRow, error: dbCheckErr } = await supabase
+      // 1. Cek status sesi + tarik started_at dan server_now dari Postgres (0 kueri tambahan)
+      const beforeCheckMs = Date.now();
+      let dbRow: { id: string; status: string | null; started_at?: string | null; server_now?: string | null } | null = null;
+      let dbCheckErr: any = null;
+
+      const primaryCheck = await supabase
         .from('exam_results')
-        .select('id, status')
+        .select('id, status, started_at, server_now')
         .eq('id', dbResultId)
         .eq('participant_id', userId)
         .maybeSingle();
+
+      dbRow = primaryCheck.data as any;
+      dbCheckErr = primaryCheck.error;
+
+      // Fallback aman jika fungsi computed field server_now belum terpasang / cache schema belum reload
+      if (
+        dbCheckErr &&
+        (dbCheckErr.code === '42703' ||
+          dbCheckErr.code === 'PGRST204' ||
+          String(dbCheckErr.message || '').toLowerCase().includes('server_now'))
+      ) {
+        const fallbackCheck = await supabase
+          .from('exam_results')
+          .select('id, status, started_at')
+          .eq('id', dbResultId)
+          .eq('participant_id', userId)
+          .maybeSingle();
+        dbRow = fallbackCheck.data as any;
+        dbCheckErr = fallbackCheck.error;
+      }
+      const afterCheckMs = Date.now();
 
       if (!isMounted) return;
 
@@ -984,8 +1071,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
         (saved as any).initialTimeSeconds || storedInitialSec || null
       );
 
-      // 3. Hitung sisa waktu nyata sejak startedAt (anti timer freeze saat tab ditutup)
-      const actualRemaining = computeWallClockRemaining(saved.startedAt, initialSec);
+      // 3. Kalibrasi clockOffsetMs memakai server_now (atau pakai offset tersimpan jika sedang offline)
+      let resolvedClockOffsetMs =
+        typeof (saved as any).clockOffsetMs === 'number' && Number.isFinite((saved as any).clockOffsetMs)
+          ? (saved as any).clockOffsetMs
+          : readStoredClockOffsetMs();
+
+      if (!dbCheckErr && dbRow?.server_now) {
+        const serverNowMs = new Date(dbRow.server_now).getTime();
+        if (!Number.isNaN(serverNowMs)) {
+          const clientMidpointMs = Math.round((beforeCheckMs + afterCheckMs) / 2);
+          resolvedClockOffsetMs = serverNowMs - clientMidpointMs;
+          saveStoredClockOffsetMs(resolvedClockOffsetMs);
+        }
+      }
+
+      const authoritativeStartedAtIso = (!dbCheckErr && dbRow?.started_at) ? dbRow.started_at : saved.startedAt;
+
+      // 4. Hitung sisa waktu nyata berbasis jam server (kebal jam HP meleset & anti timer freeze)
+      const actualRemaining = computeWallClockRemaining(
+        authoritativeStartedAtIso,
+        initialSec,
+        resolvedClockOffsetMs
+      );
       const hasAnyAnswer = Object.values(saved.answers || {}).some((a: any) => Boolean(a?.selectedAnswer));
 
       // Jika waktu sudah habis dan belum ada satu pun soal terjawab, bersihkan rapi agar tidak mengotori riwayat
@@ -1013,8 +1121,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           currentQuestionIndex: saved.currentQuestionIndex,
           timeRemaining: actualRemaining,
           initialTimeSeconds: initialSec,
+          clockOffsetMs: resolvedClockOffsetMs,
           status: 'in_progress',
-          startedAt: new Date(saved.startedAt),
+          startedAt: new Date(authoritativeStartedAtIso),
           resultId: dbResultId,
           packageType: (saved as any).packageType,
         } as any,
