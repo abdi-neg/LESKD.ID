@@ -180,3 +180,4 @@ export async function deleteExamResult(resultId: string): Promise<{ success: boo
     return { success: false, error: err };
   }
 }
+ 
