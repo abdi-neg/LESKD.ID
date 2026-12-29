@@ -1645,7 +1645,7 @@ export default function ClassReviewMode() {
 
               {/* Keterangan Ambang Warna */}
               <p className="text-[11px] text-gray-500 leading-relaxed">
-                <strong>Kode Warna:</strong> TWK/TIU — Merah <50%, Kuning 50%–75%, Hijau >75% benar · TKP — Merah avg <4.0, Kuning 4.0–4.4, Hijau ≥4.5 · Centang biru menandakan soal sudah dibuka/dibahas.
+                <strong>Kode Warna:</strong> TWK/TIU — Merah {'<50%'}, Kuning 50%–75%, Hijau {'>75%'} benar · TKP — Merah avg {'<4.0'}, Kuning 4.0–4.4, Hijau ≥4.5 · Centang biru menandakan soal sudah dibuka/dibahas.
               </p>
             </div>
           )}
