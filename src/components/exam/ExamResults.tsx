@@ -44,7 +44,7 @@ const SAFE_PACKAGE_COLUMNS =
 
 // Isi dengan link WhatsApp Admin / Google Form pendaftaran Batch 2 untuk menampilkan banner promo khusus grup UMUM.
 // Biarkan string kosong ('') jika belum ingin menampilkan banner CTA.
-const BATCH2_CTA_URL: string = '';
+const BATCH2_CTA_URL: string = 'https://forms.gle/NoggD3RAvFzmTzwt6';
 
 const PAID_CLASS_GROUPS = new Set([
   'ONLINE_B1',
