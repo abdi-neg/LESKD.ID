@@ -18,12 +18,18 @@ import {
   AlertTriangle,
   Award,
   Lock,
-  Sparkles
+  Sparkles,
+  MessageCircle,
+  ExternalLink
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { EXAM_CONFIGS } from '../../data/mockData';
 import { supabase } from '../../lib/supabase';
 import { buildReviewSnapshot, saveReviewSnapshot } from '../../lib/examPersistence';
+import {
+  COMMUNITY_LINKS,
+  isEligibleForPublicCommunity
+} from '../../config/communityLinks';
 import DiagnosticReport from './DiagnosticReport';
 
 interface MistakeBadge {
@@ -41,18 +47,6 @@ interface VerifyTokenResponse {
 // Hanya ambil kolom metadata aman (TANPA kolom token) saat memulai ulang ujian
 const SAFE_PACKAGE_COLUMNS =
   'id, name, description, package_type, duration_minutes, is_active, target_groups, is_teaser, allow_review, allow_retake, created_at';
-
-// Isi dengan link WhatsApp Admin / Google Form pendaftaran Batch 2 untuk menampilkan banner promo khusus grup UMUM.
-// Biarkan string kosong ('') jika belum ingin menampilkan banner CTA.
-const BATCH2_CTA_URL: string = 'https://forms.gle/NoggD3RAvFzmTzwt6';
-
-const PAID_CLASS_GROUPS = new Set([
-  'ONLINE_B1',
-  'ONLINE_B2',
-  'OFFLINE',
-  'KELAS_ONLINE',
-  'KELAS_OFFLINE',
-]);
 
 export function ExamResults() {
   const { state, dispatch, startExam } = useApp();
@@ -385,14 +379,13 @@ export function ExamResults() {
       ? 'bg-gradient-to-br from-[#10b981] to-emerald-600'
       : 'bg-gradient-to-br from-[#1e3a8a] to-blue-700';
 
-  const userGroups: string[] = Array.isArray((profile as any)?.access_groups)
-    ? (profile as any).access_groups.map((g: any) => String(g).toUpperCase())
-    : [];
-  const isPaidClassMember = userGroups.some((g) => PAID_CLASS_GROUPS.has(g));
-  const showBatch2Cta =
-    Boolean(BATCH2_CTA_URL) &&
-    profile?.role === 'participant' &&
-    !isPaidClassMember;
+  const isEligiblePublic = isEligibleForPublicCommunity(
+    (profile as any)?.access_groups,
+    profile?.role
+  );
+  const showWaGroupCta = isEligiblePublic && Boolean(COMMUNITY_LINKS.waGroupUrl);
+  const showBatch2Cta = isEligiblePublic && Boolean(COMMUNITY_LINKS.batch2CtaUrl);
+  const showCommunityCard = showWaGroupCta || showBatch2Cta;
 
   const handleCloseTokenModal = () => {
     if (isValidating) return;
@@ -749,42 +742,7 @@ export function ExamResults() {
           </motion.div>
         )}
 
-        {/* Banner Promo Kelas Online Batch 2 (Khusus Peserta Grup UMUM jika BATCH2_CTA_URL diisi) */}
-        {showBatch2Cta && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.28 }}
-            className="rounded-3xl bg-gradient-to-br from-[#1e3a8a] via-indigo-900 to-slate-900 text-white p-6 shadow-md border border-indigo-700/40 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1.5">
-                <span className="inline-flex items-center gap-1.5 bg-amber-400/20 text-amber-300 border border-amber-400/30 text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Kelas Online Intensif Batch 2
-                </span>
-                <h3 className="text-lg sm:text-xl font-extrabold leading-snug pt-1">
-                  Siap Dongkrak Skor TWK, TIU & TKP Bareng Tentor?
-                </h3>
-                <p className="text-xs sm:text-sm text-indigo-100/90 leading-relaxed">
-                  12x Live Zoom interaktif, 4x Tryout CAT Full SKD, drilling soal HOTS per sub-materi, modul PDF, & rekaman kelas. Mulai <strong>4 Januari 2027</strong> (pendaftaran ditutup 3 Januari).
-                </p>
-              </div>
-            </div>
-
-            <a
-              href={BATCH2_CTA_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm"
-            >
-              <span>Daftar / Tanya Info Kelas Batch 2</span>
-              <ArrowRight className="w-4 h-4" />
-            </a>
-          </motion.div>
-        )}
-
-        {/* Actions Menu */}
+        {/* Actions Menu (Pembahasan & Navigasi Utama didahulukan agar tidak terasa memaksa) */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -803,7 +761,7 @@ export function ExamResults() {
               </div>
               <div className="space-y-1">
                 <p className="text-sm font-bold text-amber-900">
-                  Pembahasan & Kunci Jawaban Dikunci Sementara
+                  Pembahasan &amp; Kunci Jawaban Dikunci Sementara
                 </p>
                 <p className="text-xs text-amber-800/90 leading-relaxed">
                   Untuk menjaga sportivitas selama periode Tryout berlangsung, kunci jawaban dan pembahasan belum dibuka. Setelah Tryout resmi berakhir, Anda dapat mengaksesnya melalui menu <strong>Riwayat Pengerjaan</strong> di Dashboard.
@@ -855,6 +813,56 @@ export function ExamResults() {
             </p>
           )}
         </motion.div>
+
+        {/* Kartu Komunitas WA & Info Batch 2 (Khusus Peserta Grup UMUM) */}
+        {showCommunityCard && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.35 }}
+            className="rounded-3xl bg-gradient-to-br from-[#1e3a8a] via-indigo-900 to-slate-900 text-white p-6 shadow-md border border-indigo-700/40 space-y-4"
+          >
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 bg-emerald-400/20 text-emerald-300 border border-emerald-400/30 text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full">
+                <Sparkles className="w-3.5 h-3.5" />
+                Komunitas Resmi LESKD.ID
+              </span>
+              <h3 className="text-lg sm:text-xl font-extrabold leading-snug pt-1">
+                Mau Info Tryout Akbar Gratis &amp; Tips Lolos SKD Berikutnya?
+              </h3>
+              <p className="text-xs sm:text-sm text-indigo-100/90 leading-relaxed">
+                Gabung grup WhatsApp <strong>{COMMUNITY_LINKS.waGroupName}</strong> supaya tidak ketinggalan jadwal tryout gratis, token latihan, dan info pendaftaran <strong>Kelas Online Intensif Batch 2</strong> (mulai 4 Januari 2027).
+              </p>
+            </div>
+
+            <div className={`grid grid-cols-1 gap-2.5 ${showWaGroupCta && showBatch2Cta ? 'sm:grid-cols-2' : ''}`}>
+              {showWaGroupCta && (
+                <a
+                  href={COMMUNITY_LINKS.waGroupUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3.5 px-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Gabung Grup WA Gratis</span>
+                  <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                </a>
+              )}
+
+              {showBatch2Cta && (
+                <a
+                  href={COMMUNITY_LINKS.batch2CtaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <span>Info Kelas Batch 2</span>
+                  <ArrowRight className="w-4 h-4" />
+                </a>
+              )}
+            </div>
+          </motion.div>
+        )}
       </div>
 
       {/* MODAL POP-UP TOKEN ULANGI UJIAN */}
