@@ -8,6 +8,7 @@ import {
   X,
   RefreshCw,
   Copy,
+  Files,
   ToggleLeft,
   ToggleRight,
   CheckCircle2,
@@ -27,7 +28,8 @@ import {
   EyeOff,
   RotateCcw,
   ShieldCheck,
-  Layers
+  Layers,
+  AlertCircle
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -56,6 +58,25 @@ interface PackageStatRow {
   tiu_count: number | string;
   twk_count: number | string;
   tkp_count: number | string;
+}
+
+interface CloneRpcRow {
+  id: string;
+  name: string;
+  token: string;
+  target_groups: string[];
+  is_active: boolean;
+  allow_review: boolean;
+  copied_questions: number;
+}
+
+interface CloneSuccessInfo {
+  id: string;
+  name: string;
+  token: string;
+  targetGroups: string[];
+  isActive: boolean;
+  copiedQuestions: number;
 }
 
 const PKG_TYPES: PackageType[] = ['FULL', 'MINI_TWK', 'MINI_TIU', 'MINI_TKP', 'TO_SUBKATEGORI'];
@@ -115,6 +136,19 @@ function generateToken() {
   return Math.floor(100000 + Math.random() * 900000).toString();
 }
 
+function getSuggestedCloneTargets(pkg: ExamPackage): PackageTargetGroup[] {
+  const current = getPkgTargetGroups(pkg);
+  const hasB2Option = PACKAGE_TARGET_OPTIONS.some((o) => String(o.id) === 'ONLINE_B2');
+  if (
+    hasB2Option &&
+    current.length === 1 &&
+    String(current[0]).toUpperCase() === 'ONLINE_B1'
+  ) {
+    return ['ONLINE_B2' as PackageTargetGroup];
+  }
+  return current;
+}
+
 const emptyForm = {
   name: '',
   description: '',
@@ -153,6 +187,7 @@ interface ActivePackagesSummaryProps {
   toggleLocked: (pkg: ExamPackage) => void;
   toggleAllowReview: (pkg: ExamPackage) => void;
   startEdit: (pkg: ExamPackage) => void;
+  startClone: (pkg: ExamPackage) => void;
 }
 
 function ActivePackagesSummary({
@@ -161,6 +196,7 @@ function ActivePackagesSummary({
   toggleLocked,
   toggleAllowReview,
   startEdit,
+  startClone,
 }: ActivePackagesSummaryProps) {
   const [open, setOpen] = useState(true);
   const [groupFilter, setGroupFilter] = useState<'ALL' | AccessGroup>('ALL');
@@ -189,7 +225,7 @@ function ActivePackagesSummary({
           </div>
           <div className="text-left min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <p className="text-sm font-bold text-gray-800">Ringkasan Paket Aktif & Target Peserta</p>
+              <p className="text-sm font-bold text-gray-800">Ringkasan Paket Aktif &amp; Target Peserta</p>
               <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-600 text-white">
                 {activePackages.length} Aktif
               </span>
@@ -369,6 +405,15 @@ function ActivePackagesSummary({
 
                           <button
                             type="button"
+                            onClick={() => startClone(pkg)}
+                            className="w-7 h-7 bg-violet-50 hover:bg-violet-100 text-violet-600 rounded-lg flex items-center justify-center transition-colors"
+                            title="Duplikat paket + seluruh soal ke grup/batch lain"
+                          >
+                            <Files className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => startEdit(pkg)}
                             className="w-7 h-7 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg flex items-center justify-center transition-colors"
                             title="Edit paket"
@@ -408,6 +453,7 @@ interface PackageCategoryListProps {
   toggleLocked: (pkg: ExamPackage) => void;
   toggleAllowReview: (pkg: ExamPackage) => void;
   startEdit: (pkg: ExamPackage) => void;
+  startClone: (pkg: ExamPackage) => void;
   setDeleteId: (id: string) => void;
 }
 
@@ -421,6 +467,7 @@ function PackageCategoryList({
   toggleLocked,
   toggleAllowReview,
   startEdit,
+  startClone,
   setDeleteId
 }: PackageCategoryListProps) {
   const [openCategories, setOpenCategories] = useState<Set<PackageType>>(new Set());
@@ -449,6 +496,7 @@ function PackageCategoryList({
         return (
           <div key={type} className={`rounded-2xl border ${border} overflow-hidden bg-white shadow-sm`}>
             <button
+              type="button"
               onClick={() => toggleCategory(type)}
               className={`w-full flex items-center justify-between px-4 py-3.5 ${headerBg} hover:brightness-95 transition-all`}
             >
@@ -553,10 +601,11 @@ function PackageCategoryList({
                                 <div className="flex items-center gap-1.5 bg-gray-50 rounded-xl px-2.5 py-1.5">
                                   <span className="text-xs text-gray-400">Token:</span>
                                   <span className="font-mono font-bold text-gray-800 tracking-widest text-xs">{pkg.token}</span>
-                                  <button onClick={() => copyToken(pkg)} className="text-gray-400 hover:text-[#1e3a8a] transition-colors" title="Salin token">
+                                  <button type="button" onClick={() => copyToken(pkg)} className="text-gray-400 hover:text-[#1e3a8a] transition-colors" title="Salin token">
                                     {copiedId === pkg.id ? <Check className="w-3.5 h-3.5 text-[#10b981]" /> : <Copy className="w-3.5 h-3.5" />}
                                   </button>
                                   <button
+                                    type="button"
                                     onClick={() => updateToken(pkg, generateToken())}
                                     className="text-gray-400 hover:text-[#1e3a8a] transition-colors"
                                     title="Acak token baru secara manual"
@@ -577,6 +626,7 @@ function PackageCategoryList({
 
                             <div className="flex items-center gap-1.5 flex-shrink-0 flex-wrap justify-end">
                               <button
+                                type="button"
                                 onClick={() => navigate(`/admin/pembahasan-kelas/${pkg.id}`)}
                                 className="flex items-center gap-1.5 px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition-colors border border-indigo-100 shadow-sm"
                                 title="Buka Mode Proyektor untuk Pembahasan Kelas"
@@ -585,6 +635,7 @@ function PackageCategoryList({
                                 <span className="text-xs font-bold hidden sm:block">Bahas Kelas</span>
                               </button>
                               <button
+                                type="button"
                                 onClick={() => toggleLocked(pkg)}
                                 className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
                                   isLocked
@@ -600,6 +651,7 @@ function PackageCategoryList({
                                 {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                               </button>
                               <button
+                                type="button"
                                 onClick={() => toggleAllowReview(pkg)}
                                 className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
                                   isReviewAllowed
@@ -615,16 +667,35 @@ function PackageCategoryList({
                                 {isReviewAllowed ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                               </button>
                               <button
+                                type="button"
                                 onClick={() => toggleActive(pkg)}
                                 className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${pkg.is_active ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-600' : 'bg-gray-100 hover:bg-gray-200 text-gray-500'}`}
                                 title={pkg.is_active ? 'Nonaktifkan paket' : 'Aktifkan paket'}
                               >
                                 {pkg.is_active ? <ToggleRight className="w-3.5 h-3.5" /> : <ToggleLeft className="w-3.5 h-3.5" />}
                               </button>
-                              <button onClick={() => startEdit(pkg)} className="w-7 h-7 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg flex items-center justify-center transition-colors" title="Edit paket">
+                              <button
+                                type="button"
+                                onClick={() => startClone(pkg)}
+                                className="w-7 h-7 bg-violet-50 hover:bg-violet-100 text-violet-600 rounded-lg flex items-center justify-center transition-colors"
+                                title="Duplikat paket + seluruh soal ke grup/batch lain"
+                              >
+                                <Files className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEdit(pkg)}
+                                className="w-7 h-7 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg flex items-center justify-center transition-colors"
+                                title="Edit paket"
+                              >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
-                              <button onClick={() => setDeleteId(pkg.id)} className="w-7 h-7 bg-red-50 hover:bg-red-100 text-red-500 rounded-lg flex items-center justify-center transition-colors" title="Hapus paket">
+                              <button
+                                type="button"
+                                onClick={() => setDeleteId(pkg.id)}
+                                className="w-7 h-7 bg-red-50 hover:bg-red-100 text-red-500 rounded-lg flex items-center justify-center transition-colors"
+                                title="Hapus paket"
+                              >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
@@ -654,6 +725,17 @@ export default function PackageManager() {
   const [deleteId, setDeleteId] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string>('');
   const [perPkgCounts, setPerPkgCounts] = useState<PerPackageCounts>({});
+
+  // State Modal Duplikat Paket (RPC clone_exam_package)
+  const [cloneSourcePkg, setCloneSourcePkg] = useState<ExamPackage | null>(null);
+  const [cloneName, setCloneName] = useState('');
+  const [cloneTargets, setCloneTargets] = useState<PackageTargetGroup[]>(['SEMUA']);
+  const [cloneIsActive, setCloneIsActive] = useState(false);
+  const [cloneAllowReview, setCloneAllowReview] = useState(false);
+  const [cloneToken, setCloneToken] = useState('');
+  const [cloning, setCloning] = useState(false);
+  const [cloneError, setCloneError] = useState('');
+  const [cloneSuccess, setCloneSuccess] = useState<CloneSuccessInfo | null>(null);
 
   async function load() {
     try {
@@ -725,6 +807,95 @@ export default function PackageManager() {
         is_teaser: openToUmum ? false : prev.is_teaser,
       };
     });
+  }
+
+  function toggleCloneTargetGroup(target: PackageTargetGroup) {
+    setCloneTargets((prev) => {
+      if (target === 'SEMUA') return ['SEMUA'];
+      const withoutAll = prev.filter((g) => g !== 'SEMUA');
+      if (withoutAll.includes(target)) {
+        const filtered = withoutAll.filter((g) => g !== target);
+        return filtered.length > 0 ? filtered : ['SEMUA'];
+      }
+      return [...withoutAll, target];
+    });
+  }
+
+  function openCloneModal(pkg: ExamPackage) {
+    const suggestedTargets = getSuggestedCloneTargets(pkg);
+    const isMovingToB2 =
+      suggestedTargets.length === 1 &&
+      String(suggestedTargets[0]).toUpperCase() === 'ONLINE_B2' &&
+      !getPkgTargetGroups(pkg).includes('ONLINE_B2' as PackageTargetGroup);
+    const normType = normalizePkgType(pkg.package_type);
+
+    setCloneSourcePkg(pkg);
+    setCloneName(isMovingToB2 ? `${pkg.name} — Batch 2` : `${pkg.name} (Salinan)`);
+    setCloneTargets(suggestedTargets);
+    setCloneIsActive(false);
+    setCloneAllowReview(normType === 'FULL' ? false : pkg.allow_review !== false);
+    setCloneToken(generateToken());
+    setCloneError('');
+  }
+
+  function closeCloneModal() {
+    if (cloning) return;
+    setCloneSourcePkg(null);
+    setCloneError('');
+  }
+
+  async function handleConfirmClone(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cloneSourcePkg || cloning) return;
+
+    const cleanName = cloneName.trim();
+    if (!cleanName) {
+      setCloneError('Nama paket hasil duplikat tidak boleh kosong.');
+      return;
+    }
+
+    const cleanToken = cloneToken.replace(/\D/g, '').slice(0, 6);
+    setCloning(true);
+    setCloneError('');
+
+    try {
+      const { data, error } = await supabase.rpc('clone_exam_package', {
+        p_source_package_id: cloneSourcePkg.id,
+        p_new_name: cleanName,
+        p_target_groups: cloneTargets.length > 0 ? cloneTargets : ['SEMUA'],
+        p_is_active: cloneIsActive,
+        p_allow_review: cloneAllowReview,
+        p_new_token: cleanToken.length === 6 ? cleanToken : null,
+      });
+
+      if (error) {
+        console.error('Gagal menduplikasi paket via RPC:', error);
+        setCloneError(
+          error.message || 'Gagal menduplikasi paket. Pastikan fungsi SQL clone_exam_package sudah terpasang di Supabase.'
+        );
+        return;
+      }
+
+      const row = (Array.isArray(data) ? data[0] : data) as CloneRpcRow | undefined;
+
+      setCloneSourcePkg(null);
+      setCloneSuccess({
+        id: row?.id ?? '',
+        name: row?.name ?? cleanName,
+        token: row?.token ?? cleanToken,
+        targetGroups: Array.isArray(row?.target_groups) ? row.target_groups : cloneTargets,
+        isActive: row?.is_active ?? cloneIsActive,
+        copiedQuestions: Number(row?.copied_questions ?? 0),
+      });
+
+      await load();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err: any) {
+      console.error('Error tak terduga saat kloning paket:', err);
+      setCloneError(err?.message || 'Terjadi kendala saat menduplikasi paket.');
+    } finally {
+      setCloning(false);
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -866,17 +1037,25 @@ export default function PackageManager() {
     }
   }
 
+  function copyRawToken(key: string, tokenValue?: string) {
+    if (!tokenValue) return;
+    navigator.clipboard.writeText(tokenValue);
+    setCopiedId(key);
+    window.setTimeout(() => setCopiedId(''), 2000);
+  }
+
   function copyToken(pkg: ExamPackage) {
-    if (!pkg.token) return;
-    navigator.clipboard.writeText(pkg.token);
-    if (copiedId !== pkg.id) {
-      setCopiedId(pkg.id);
-    }
-    setTimeout(() => setCopiedId(''), 2000);
+    copyRawToken(pkg.id, pkg.token);
   }
 
   const isFormOpenToUmum = form.target_groups.includes('SEMUA') || form.target_groups.includes('UMUM');
   const activeCount = packages.filter((p) => p.is_active).length;
+
+  const cloneSourceCounts = cloneSourcePkg
+    ? (perPkgCounts[cloneSourcePkg.id] ?? { TIU: 0, TWK: 0, TKP: 0 })
+    : { TIU: 0, TWK: 0, TKP: 0 };
+  const cloneSourceTotalQuestions =
+    cloneSourceCounts.TWK + cloneSourceCounts.TIU + cloneSourceCounts.TKP;
 
   return (
     <div className="space-y-6">
@@ -901,6 +1080,65 @@ export default function PackageManager() {
           Buat Paket
         </motion.button>
       </div>
+
+      {/* BANNER SUKSES DUPLIKAT PAKET + SALIN TOKEN */}
+      <AnimatePresence>
+        {cloneSuccess && (
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0 mt-0.5">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-bold text-emerald-900">
+                  Paket &ldquo;{cloneSuccess.name}&rdquo; berhasil diduplikasi!
+                </p>
+                <p className="text-xs text-emerald-800/90 leading-relaxed">
+                  <strong>{cloneSuccess.copiedQuestions} butir soal</strong> tersalin utuh ke target{' '}
+                  <strong>{cloneSuccess.targetGroups.join(', ')}</strong> · Status:{' '}
+                  <strong>{cloneSuccess.isActive ? 'Aktif' : 'Nonaktif (Draft)'}</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 self-end sm:self-center flex-shrink-0">
+              {cloneSuccess.token && (
+                <button
+                  type="button"
+                  onClick={() => copyRawToken('clone-toast', cloneSuccess.token)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-emerald-100/60 border border-emerald-300 text-emerald-900 text-xs font-bold transition-colors"
+                >
+                  <span className="font-mono tracking-widest">{cloneSuccess.token}</span>
+                  {copiedId === 'clone-toast' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Tersalin</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Salin Token</span>
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCloneSuccess(null)}
+                className="p-1.5 rounded-lg text-emerald-700/70 hover:text-emerald-900 hover:bg-emerald-100 transition-colors"
+                title="Tutup notifikasi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {showForm && (
@@ -1041,7 +1279,7 @@ export default function PackageManager() {
               {/* Pengaturan Keamanan Event / Tryout Akbar */}
               <div className="bg-blue-50/50 border border-blue-100 rounded-2xl p-4 mb-4 space-y-3">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-[#1e3a8a] flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4" /> Pengaturan Keamanan & Mode Event (Tryout Akbar)
+                  <ShieldCheck className="w-4 h-4" /> Pengaturan Keamanan &amp; Mode Event (Tryout Akbar)
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1091,7 +1329,7 @@ export default function PackageManager() {
                           Izinkan Pembahasan
                         </p>
                         <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
-                          Matikan selama Tryout Akbar agar kunci & peringkat tidak bocor. Nyalakan setelah acara ditutup.
+                          Matikan selama Tryout Akbar agar kunci &amp; peringkat tidak bocor. Nyalakan setelah acara ditutup.
                         </p>
                       </div>
                     </label>
@@ -1186,6 +1424,7 @@ export default function PackageManager() {
           toggleLocked={toggleLocked}
           toggleAllowReview={toggleAllowReview}
           startEdit={startEdit}
+          startClone={openCloneModal}
         />
       )}
 
@@ -1212,10 +1451,201 @@ export default function PackageManager() {
           toggleLocked={toggleLocked}
           toggleAllowReview={toggleAllowReview}
           startEdit={startEdit}
+          startClone={openCloneModal}
           setDeleteId={setDeleteId}
         />
       )}
 
+      {/* MODAL DUPLIKAT PAKET + SOAL */}
+      <AnimatePresence>
+        {cloneSourcePkg && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={closeCloneModal}
+            className="fixed inset-0 bg-black/45 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          >
+            <motion.form
+              initial={{ scale: 0.94, y: 12 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.94, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleConfirmClone}
+              className="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-violet-100 text-violet-700 flex items-center justify-center flex-shrink-0">
+                    <Files className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-gray-800 text-base">Duplikat Paket &amp; Seluruh Soal</h3>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      Sumber: <span className="font-semibold text-gray-700">{cloneSourcePkg.name}</span> ({cloneSourceTotalQuestions} soal)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={cloning}
+                  onClick={closeCloneModal}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors disabled:opacity-40"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1.5">Nama Paket Baru</label>
+                <input
+                  value={cloneName}
+                  onChange={(e) => setCloneName(e.target.value)}
+                  required
+                  disabled={cloning}
+                  placeholder="Contoh: Tryout Full SKD 01 — Batch 2"
+                  className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/25 focus:border-violet-500"
+                />
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-3.5 space-y-2">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-gray-700">
+                  <Tag className="w-3.5 h-3.5 text-[#1e3a8a]" />
+                  Target Grup Paket Salinan
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {PACKAGE_TARGET_OPTIONS.map((opt) => {
+                    const isSelected = cloneTargets.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={cloning}
+                        onClick={() => toggleCloneTargetGroup(opt.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                          isSelected
+                            ? opt.activeBtnClass
+                            : 'bg-white text-gray-600 border-gray-200 hover:border-gray-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1.5">Token 6-Digit Baru</label>
+                <div className="flex gap-2">
+                  <input
+                    value={cloneToken}
+                    onChange={(e) => setCloneToken(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    maxLength={6}
+                    disabled={cloning}
+                    placeholder="Otomatis 6 digit"
+                    className="flex-1 border border-gray-200 rounded-xl px-3 py-2 text-sm font-mono font-bold tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-violet-500/25 focus:border-violet-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={cloning}
+                    onClick={() => setCloneToken(generateToken())}
+                    className="px-3 py-2 bg-gray-100 hover:bg-gray-200 rounded-xl text-gray-600 transition-colors"
+                    title="Acak token baru"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="bg-gray-50 border border-gray-100 rounded-xl px-3.5 py-2.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <button
+                      type="button"
+                      disabled={cloning}
+                      onClick={() => setCloneIsActive((v) => !v)}
+                      className="mt-0.5 flex-shrink-0"
+                    >
+                      {cloneIsActive
+                        ? <ToggleRight className="w-7 h-7 text-[#10b981]" />
+                        : <ToggleLeft className="w-7 h-7 text-gray-300" />}
+                    </button>
+                    <div>
+                      <p className="text-xs font-bold text-gray-800">Langsung Aktifkan</p>
+                      <p className="text-[11px] text-gray-500 leading-snug">
+                        {cloneIsActive ? 'Langsung tampil di dashboard grup tujuan.' : 'Simpan sebagai Draft (Nonaktif) dulu.'}
+                      </p>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="bg-gray-50 border border-gray-100 rounded-xl px-3.5 py-2.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <button
+                      type="button"
+                      disabled={cloning}
+                      onClick={() => setCloneAllowReview((v) => !v)}
+                      className="mt-0.5 flex-shrink-0"
+                    >
+                      {cloneAllowReview
+                        ? <ToggleRight className="w-7 h-7 text-[#10b981]" />
+                        : <ToggleLeft className="w-7 h-7 text-rose-400" />}
+                    </button>
+                    <div>
+                      <p className="text-xs font-bold text-gray-800">Izinkan Pembahasan</p>
+                      <p className="text-[11px] text-gray-500 leading-snug">
+                        {cloneAllowReview ? 'Pembahasan langsung terbuka selesai ujian.' : 'Terkunci sementara selama ujian berjalan.'}
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2 leading-relaxed">
+                Seluruh butir soal, pembahasan, bobot TKP, dan gambar figural disalin ke ID paket terpisah (leaderboard &amp; riwayat tidak tercampur, 0 MB tambahan Storage).
+              </p>
+
+              {cloneError && (
+                <div className="flex items-start gap-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
+                  <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                  <span>{cloneError}</span>
+                </div>
+              )}
+
+              <div className="flex gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={cloning}
+                  onClick={closeCloneModal}
+                  className="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-600 font-semibold hover:bg-gray-50 text-sm disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={cloning}
+                  className="flex-1 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                >
+                  {cloning ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Menyalin Soal...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Files className="w-4 h-4" />
+                      <span>Duplikat Sekarang</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL KONFIRMASI HAPUS */}
       <AnimatePresence>
         {deleteId && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -1226,10 +1656,10 @@ export default function PackageManager() {
               <h3 className="font-bold text-gray-800 text-lg mb-2">Hapus Paket?</h3>
               <p className="text-gray-500 text-sm mb-6">Tindakan ini tidak dapat dibatalkan.</p>
               <div className="flex gap-3">
-                <button onClick={() => setDeleteId('')} className="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-600 font-medium hover:bg-gray-50">
+                <button type="button" onClick={() => setDeleteId('')} className="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-600 font-medium hover:bg-gray-50">
                   Batal
                 </button>
-                <button onClick={confirmDelete} className="flex-1 py-2.5 rounded-xl bg-red-500 hover:bg-red-600 text-white font-semibold">
+                <button type="button" onClick={confirmDelete} className="flex-1 py-2.5 rounded-xl bg-red-500 hover:bg-red-600 text-white font-semibold">
                   Hapus
                 </button>
               </div>
@@ -1272,6 +1702,7 @@ function QuestionCountBadges({ perPkgCounts, packages }: { perPkgCounts: PerPack
   return (
     <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
       <button
+        type="button"
         onClick={() => setOpen((v) => !v)}
         className="w-full flex items-center justify-between px-5 py-4 hover:bg-gray-50/70 transition-colors"
       >
@@ -1306,6 +1737,7 @@ function QuestionCountBadges({ perPkgCounts, packages }: { perPkgCounts: PerPack
                 {tabs.map(({ key, label, count }) => (
                   <button
                     key={key}
+                    type="button"
                     onClick={() => setTab(key)}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all
                       ${tab === key ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
