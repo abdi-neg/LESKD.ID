@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
-import { AccessGroup, PackageTargetGroup, PACKAGE_TARGET_OPTIONS } from '../../types';
+import { PACKAGE_TARGET_OPTIONS } from '../../types';
 
 interface ClassroomSetting {
   group_id: string;
@@ -60,10 +60,69 @@ interface ClassSession {
   linked_package_id?: string | null;
 }
 
-const CLASS_GROUPS: { id: AccessGroup; label: string }[] = [
+interface GroupTabOption {
+  id: string;
+  label: string;
+}
+
+interface TargetChipOption {
+  id: string;
+  label: string;
+  activeBtnClass: string;
+}
+
+const DEFAULT_CLASS_GROUPS: GroupTabOption[] = [
+  { id: 'ONLINE_B2', label: 'Kelas Online Batch 2' },
   { id: 'ONLINE_B1', label: 'Kelas Online Batch 1' },
   { id: 'OFFLINE', label: 'Kelas Offline' },
 ];
+
+// Gabungkan grup default dengan opsi dari types.ts agar mendukung batch masa depan (ONLINE_B3, dst.)
+const CLASS_GROUPS: GroupTabOption[] = (() => {
+  const seen = new Set<string>();
+  const list: GroupTabOption[] = [];
+
+  DEFAULT_CLASS_GROUPS.forEach((g) => {
+    seen.add(g.id);
+    list.push(g);
+  });
+
+  (PACKAGE_TARGET_OPTIONS || []).forEach((opt) => {
+    const id = String(opt.id || '').trim().toUpperCase();
+    if (!id || id === 'UMUM' || id === 'MITRA' || id === 'SEMUA' || seen.has(id)) return;
+    seen.add(id);
+    list.push({ id, label: opt.label });
+  });
+
+  return list;
+})();
+
+const SESSION_TARGET_OPTIONS: TargetChipOption[] = (() => {
+  const seen = new Set<string>();
+  const list: TargetChipOption[] = [];
+
+  (PACKAGE_TARGET_OPTIONS || []).forEach((opt) => {
+    const id = String(opt.id || '').trim().toUpperCase();
+    if (!id || id === 'UMUM' || id === 'MITRA' || seen.has(id)) return;
+    seen.add(id);
+    list.push({
+      id,
+      label: opt.label,
+      activeBtnClass: opt.activeBtnClass || 'bg-[#1e3a8a] text-white border-[#1e3a8a]',
+    });
+  });
+
+  // Pastikan ONLINE_B2 selalu tersedia sebagai target meskipun types.ts belum sempat diperbarui
+  if (!seen.has('ONLINE_B2')) {
+    list.unshift({
+      id: 'ONLINE_B2',
+      label: 'Kelas Online Batch 2',
+      activeBtnClass: 'bg-indigo-600 text-white border-indigo-600',
+    });
+  }
+
+  return list;
+})();
 
 const SESSION_CATEGORIES = ['TWK', 'TIU', 'TKP', 'TRYOUT', 'UMUM'];
 
@@ -73,13 +132,31 @@ const emptySessionForm = {
   title: '',
   tutor_name: '',
   schedule_text: '',
-  target_groups: ['ONLINE_B1'] as PackageTargetGroup[],
+  target_groups: ['ONLINE_B2'] as string[],
   material_pdf_url: '',
   recording_url: '',
   linked_package_id: '',
   notes: '',
   is_published: true,
 };
+
+function getDefaultZoomMeta(groupId: string): { title: string; schedule: string } {
+  const norm = String(groupId || '').toUpperCase();
+  if (norm === 'ONLINE_B2') {
+    return {
+      title: 'Kelas Online Intensif SKD — Batch 2',
+      schedule: 'Senin, Rabu, Jumat • 19.30 WITA',
+    };
+  }
+  if (norm === 'ONLINE_B1') {
+    return {
+      title: 'Kelas Online Intensif SKD — Batch 1',
+      schedule: 'Senin, Rabu, Jumat • 19.45 WITA',
+    };
+  }
+  const grpLabel = CLASS_GROUPS.find((g) => g.id === norm)?.label ?? groupId;
+  return { title: grpLabel, schedule: '' };
+}
 
 function formatPackageTypeShort(type: string): string {
   const norm = String(type || '').toUpperCase();
@@ -89,11 +166,8 @@ function formatPackageTypeShort(type: string): string {
 }
 
 // Hitung nomor pertemuan berikutnya secara terpisah berdasarkan target grup yang dipilih
-function getNextMeetingNumber(
-  allSessions: ClassSession[],
-  targetGroups: PackageTargetGroup[]
-): number {
-  const normalizedTargets = (targetGroups.length > 0 ? targetGroups : ['ONLINE_B1']).map((g) =>
+function getNextMeetingNumber(allSessions: ClassSession[], targetGroups: string[]): number {
+  const normalizedTargets = (targetGroups.length > 0 ? targetGroups : ['ONLINE_B2']).map((g) =>
     String(g).trim().toUpperCase()
   );
 
@@ -112,27 +186,29 @@ function getNextMeetingNumber(
   return maxMeeting + 1;
 }
 
-// Tentukan grup tujuan otomatis saat menyalin pertemuan (Online <-> Offline)
-function resolveDuplicateTargets(sourceTargets?: string[]): PackageTargetGroup[] {
+// Tentukan grup tujuan otomatis saat menyalin pertemuan (Batch 1 -> Batch 2, Batch 2 <-> Offline)
+function resolveDuplicateTargets(sourceTargets?: string[]): string[] {
   const norm = (sourceTargets || []).map((g) => String(g).trim().toUpperCase());
-  const hasOnline = norm.includes('ONLINE_B1');
+  const hasB1 = norm.includes('ONLINE_B1');
+  const hasB2 = norm.includes('ONLINE_B2');
   const hasOffline = norm.includes('OFFLINE');
 
-  if (hasOnline && !hasOffline) return ['OFFLINE'];
-  if (hasOffline && !hasOnline) return ['ONLINE_B1'];
-  return (sourceTargets?.length ? sourceTargets : ['ONLINE_B1']) as PackageTargetGroup[];
+  if (hasB1 && !hasB2) return ['ONLINE_B2'];
+  if (hasB2 && !hasOffline) return ['OFFLINE'];
+  if (hasOffline && !hasB2) return ['ONLINE_B2'];
+  return sourceTargets?.length ? sourceTargets : ['ONLINE_B2'];
 }
 
 export default function ClassroomManager() {
   const { state } = useApp();
   const formSectionRef = useRef<HTMLDivElement | null>(null);
 
-  // State Pengaturan Zoom per Grup
-  const [selectedConfigGroup, setSelectedConfigGroup] = useState<AccessGroup>('ONLINE_B1');
+  // State Pengaturan Zoom per Grup (default ke Batch 2 yang aktif)
+  const [selectedConfigGroup, setSelectedConfigGroup] = useState<string>('ONLINE_B2');
   const [zoomForm, setZoomForm] = useState<ClassroomSetting>({
-    group_id: 'ONLINE_B1',
-    class_title: 'Kelas Online Intensif SKD — Batch 1',
-    schedule_summary: 'Senin, Rabu, Jumat • 19.45 WITA',
+    group_id: 'ONLINE_B2',
+    class_title: 'Kelas Online Intensif SKD — Batch 2',
+    schedule_summary: 'Senin, Rabu, Jumat • 19.30 WITA',
     zoom_url: '',
     zoom_meeting_id: '',
     zoom_passcode: '',
@@ -140,12 +216,13 @@ export default function ClassroomManager() {
   });
   const [savingZoom, setSavingZoom] = useState(false);
   const [zoomSavedToast, setZoomSavedToast] = useState(false);
+  const [zoomSaveError, setZoomSaveError] = useState('');
 
   // State Daftar Pertemuan & Daftar Paket Drilling
   const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [packages, setPackages] = useState<LinkablePackage[]>([]);
   const [loading, setLoading] = useState(true);
-  const [groupFilter, setGroupFilter] = useState<'ALL' | AccessGroup>('ALL');
+  const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<string>('');
   const [duplicateInfo, setDuplicateInfo] = useState<string>('');
@@ -160,7 +237,10 @@ export default function ClassroomManager() {
     }, 60);
   }
 
-  async function loadZoomConfig(groupId: AccessGroup) {
+  async function loadZoomConfig(groupId: string) {
+    setZoomSaveError('');
+    setZoomSavedToast(false);
+
     const { data } = await supabase
       .from('classroom_settings')
       .select('*')
@@ -178,11 +258,11 @@ export default function ClassroomManager() {
         announcement: data.announcement ?? '',
       });
     } else {
-      const grpLabel = CLASS_GROUPS.find((g) => g.id === groupId)?.label ?? groupId;
+      const defaults = getDefaultZoomMeta(groupId);
       setZoomForm({
         group_id: groupId,
-        class_title: grpLabel,
-        schedule_summary: '',
+        class_title: defaults.title,
+        schedule_summary: defaults.schedule,
         zoom_url: '',
         zoom_meeting_id: '',
         zoom_passcode: '',
@@ -222,11 +302,18 @@ export default function ClassroomManager() {
     e.preventDefault();
     setSavingZoom(true);
     setZoomSavedToast(false);
+    setZoomSaveError('');
 
     const { error } = await supabase.from('classroom_settings').upsert(
       {
         ...zoomForm,
         group_id: selectedConfigGroup,
+        class_title: zoomForm.class_title.trim(),
+        schedule_summary: zoomForm.schedule_summary.trim(),
+        zoom_url: zoomForm.zoom_url.trim(),
+        zoom_meeting_id: zoomForm.zoom_meeting_id.trim(),
+        zoom_passcode: zoomForm.zoom_passcode.trim(),
+        announcement: zoomForm.announcement.trim(),
         updated_at: new Date().toISOString(),
         updated_by: state.profile?.id ?? null,
       },
@@ -239,19 +326,22 @@ export default function ClassroomManager() {
       window.setTimeout(() => setZoomSavedToast(false), 3000);
     } else {
       console.error('Gagal menyimpan pengaturan Zoom:', error);
+      setZoomSaveError(
+        `Gagal menyimpan untuk ${selectedConfigGroup}: ${error.message}`
+      );
     }
   }
 
-  function toggleTargetGroup(target: PackageTargetGroup) {
+  function toggleTargetGroup(target: string) {
     setForm((prev) => {
-      let nextTargets: PackageTargetGroup[];
+      let nextTargets: string[];
       if (target === 'SEMUA') {
         nextTargets = ['SEMUA'];
       } else {
         const withoutAll = prev.target_groups.filter((g) => g !== 'SEMUA');
         if (withoutAll.includes(target)) {
           const filtered = withoutAll.filter((g) => g !== target);
-          nextTargets = filtered.length > 0 ? filtered : ['ONLINE_B1'];
+          nextTargets = filtered.length > 0 ? filtered : ['ONLINE_B2'];
         } else {
           nextTargets = [...withoutAll, target];
         }
@@ -272,9 +362,9 @@ export default function ClassroomManager() {
   }
 
   function openNewForm() {
-    const defaultGroup: PackageTargetGroup =
+    const defaultGroup =
       groupFilter !== 'ALL' ? groupFilter : selectedConfigGroup;
-    const initialTargets: PackageTargetGroup[] = [defaultGroup];
+    const initialTargets = [defaultGroup];
 
     setEditId('');
     setDuplicateInfo('');
@@ -298,7 +388,7 @@ export default function ClassroomManager() {
       title: session.title || '',
       tutor_name: session.tutor_name || '',
       schedule_text: session.schedule_text || '',
-      target_groups: (session.target_groups?.length ? session.target_groups : ['ONLINE_B1']) as PackageTargetGroup[],
+      target_groups: session.target_groups?.length ? session.target_groups : ['ONLINE_B2'],
       material_pdf_url: session.material_pdf_url || '',
       recording_url: session.recording_url || '',
       linked_package_id: session.linked_package_id || '',
@@ -347,7 +437,7 @@ export default function ClassroomManager() {
       title: form.title.trim(),
       tutor_name: form.tutor_name.trim(),
       schedule_text: form.schedule_text.trim(),
-      target_groups: form.target_groups.length > 0 ? form.target_groups : ['ONLINE_B1'],
+      target_groups: form.target_groups.length > 0 ? form.target_groups : ['ONLINE_B2'],
       material_pdf_url: form.material_pdf_url.trim(),
       recording_url: form.recording_url.trim(),
       linked_package_id: form.linked_package_id ? form.linked_package_id : null,
@@ -363,7 +453,7 @@ export default function ClassroomManager() {
     setSavingSession(false);
     if (error) {
       console.error('Gagal menyimpan pertemuan:', error);
-      alert('Gagal menyimpan pertemuan. Pastikan kolom linked_package_id sudah ditambahkan di Supabase.');
+      alert(`Gagal menyimpan pertemuan: ${error.message}`);
       return;
     }
 
@@ -406,7 +496,7 @@ export default function ClassroomManager() {
 
   const filteredSessions = sessions.filter((s) => {
     if (groupFilter === 'ALL') return true;
-    const targets = s.target_groups || [];
+    const targets = (s.target_groups || []).map((g) => String(g).toUpperCase());
     return targets.includes('SEMUA') || targets.includes(groupFilter);
   });
 
@@ -419,7 +509,7 @@ export default function ClassroomManager() {
             Kelola Ruang Kelas &amp; Modul Materi
           </h2>
           <p className="text-gray-500 text-sm mt-1">
-            Atur Link Zoom rutin, materi PDF, rekaman Google Drive, dan tautan paket drilling per pertemuan
+            Atur Link Zoom berulang per batch, materi PDF, rekaman Google Drive, dan tautan paket drilling per pertemuan
           </p>
         </div>
         <button
@@ -438,10 +528,10 @@ export default function ClassroomManager() {
           <div>
             <h3 className="font-bold text-gray-800 text-base">Banner Info Zoom &amp; Pengumuman Kelas</h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Cukup diatur sekali untuk tautan Zoom berulang (Senin, Rabu, Jumat) pada kelas daring.
+              Atur tautan Zoom berulang terpisah untuk tiap batch. Kosongkan Link Zoom jika batch sudah selesai (mode Arsip).
             </p>
           </div>
-          <div className="flex gap-1.5 bg-gray-100 p-1 rounded-xl w-fit">
+          <div className="flex flex-wrap gap-1.5 bg-gray-100 p-1 rounded-xl w-fit">
             {CLASS_GROUPS.map((grp) => (
               <button
                 key={grp.id}
@@ -468,6 +558,15 @@ export default function ClassroomManager() {
           </div>
         )}
 
+        {selectedConfigGroup === 'ONLINE_B1' && (
+          <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200/80 rounded-xl px-3.5 py-2.5">
+            <Info className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+            <span>
+              <strong>Tips Arsip Batch 1:</strong> Jika sesi live Batch 1 sudah selesai, kosongkan kolom <strong>Link Zoom Live</strong> lalu simpan. Rekaman &amp; PDF Batch 1 tetap bisa diakses alumni tanpa menampilkan tombol Zoom aktif.
+            </span>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1.5">Judul Kelas</label>
@@ -475,7 +574,7 @@ export default function ClassroomManager() {
               value={zoomForm.class_title}
               onChange={(e) => setZoomForm({ ...zoomForm, class_title: e.target.value })}
               required
-              placeholder="Contoh: Kelas Online Intensif SKD — Batch 1"
+              placeholder="Contoh: Kelas Online Intensif SKD — Batch 2"
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
@@ -484,12 +583,12 @@ export default function ClassroomManager() {
             <input
               value={zoomForm.schedule_summary}
               onChange={(e) => setZoomForm({ ...zoomForm, schedule_summary: e.target.value })}
-              placeholder="Contoh: Senin, Rabu, Jumat • 19.45 WITA"
+              placeholder="Contoh: Senin, Rabu, Jumat • 19.30 WITA"
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
           <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-gray-700 mb-1.5">Link Zoom Live (URL Lengkap)</label>
+            <label className="block text-xs font-semibold text-gray-700 mb-1.5">Link Zoom Live Berulang (URL Lengkap)</label>
             <input
               type="url"
               value={zoomForm.zoom_url}
@@ -512,7 +611,7 @@ export default function ClassroomManager() {
             <input
               value={zoomForm.zoom_passcode}
               onChange={(e) => setZoomForm({ ...zoomForm, zoom_passcode: e.target.value })}
-              placeholder="Contoh: LESKD1"
+              placeholder="Contoh: LESKD2"
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
@@ -524,17 +623,24 @@ export default function ClassroomManager() {
             <input
               value={zoomForm.announcement}
               onChange={(e) => setZoomForm({ ...zoomForm, announcement: e.target.value })}
-              placeholder="Contoh: Pertemuan 2 besok membahas TKP Pelayanan Publik. Siapkan diri sebelum 19.45 WITA."
+              placeholder="Contoh: Pertemuan perdana Batch 2 dimulai Senin, 4 Januari 2027 pukul 19.30 WITA."
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
         </div>
 
+        {zoomSaveError && (
+          <div className="flex items-start gap-2 text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+            <span>{zoomSaveError}</span>
+          </div>
+        )}
+
         <div className="flex items-center justify-between pt-2">
           <div>
             {zoomSavedToast && (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-full">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Info Zoom &amp; Pengumuman tersimpan!
+                <CheckCircle2 className="w-3.5 h-3.5" /> Info Zoom &amp; Pengumuman {selectedConfigGroup} tersimpan!
               </span>
             )}
           </div>
@@ -641,7 +747,7 @@ export default function ClassroomManager() {
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {PACKAGE_TARGET_OPTIONS.filter((o) => o.id !== 'UMUM').map((opt) => {
+                  {SESSION_TARGET_OPTIONS.map((opt) => {
                     const isSelected = form.target_groups.includes(opt.id);
                     return (
                       <button
@@ -711,7 +817,7 @@ export default function ClassroomManager() {
                     placeholder={
                       isFormOfflineOnly
                         ? 'Contoh: Modul Inti • Kelas Tatap Muka (atau kosongkan)'
-                        : 'Contoh: Rabu, 25 Nov 2026 • 19.45 WITA'
+                        : 'Contoh: Senin, 4 Jan 2027 • 19.30 WITA'
                     }
                     className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25"
                   />
