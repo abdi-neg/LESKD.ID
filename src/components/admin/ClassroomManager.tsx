@@ -623,7 +623,7 @@ export default function ClassroomManager() {
             <input
               value={zoomForm.announcement}
               onChange={(e) => setZoomForm({ ...zoomForm, announcement: e.target.value })}
-              placeholder="Contoh: Pertemuan perdana Batch 2 dimulai Senin, 4 Januari 2027 pukul 19.30 WITA."
+              placeholder="Contoh: Pertemuan perdana Batch 2 dimulai Senin, 6 Januari 2027 pukul 19.30 WITA."
               className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/25 focus:border-[#1e3a8a]"
             />
           </div>
