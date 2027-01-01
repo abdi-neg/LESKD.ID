@@ -33,10 +33,11 @@ interface PackageOption {
   name: string;
   package_type: string;
   allow_review?: boolean;
+  is_active?: boolean;
 }
 
-// Kolom aman untuk peserta (tanpa kolom token, menyertakan saklar kunci allow_review)
-const SAFE_LEADERBOARD_PKG_COLUMNS = 'id, name, package_type, allow_review, created_at';
+// Kolom aman untuk fallback jika RPC get_leaderboard_packages belum terpasang
+const SAFE_LEADERBOARD_PKG_COLUMNS = 'id, name, package_type, allow_review, is_active, created_at';
 
 function normalizeGroups(groups?: string[] | null): string[] {
   if (!Array.isArray(groups) || groups.length === 0) return ['UMUM'];
@@ -74,67 +75,98 @@ export default function Leaderboard() {
 
     setIsLockedForParticipant(false);
 
-    const { data: lbData, error: lbError } = await supabase.rpc('get_package_leaderboard', {
-      p_package_id: pkg.id,
-      p_limit: 50,
-    });
+    try {
+      const { data: lbData, error: lbError } = await supabase.rpc('get_package_leaderboard', {
+        p_package_id: pkg.id,
+        p_limit: 50,
+      });
 
-    if (reqId !== requestIdRef.current) return;
+      if (reqId !== requestIdRef.current) return;
 
-    if (lbError) {
-      console.error('Gagal memuat peringkat RPC:', lbError);
-      setRows([]);
-    } else {
-      const normalizedRows = ((lbData ?? []) as any[]).map((item, idx) => ({
-        rank: Number(item.rank ?? idx + 1),
-        participant_id: String(item.participant_id),
-        participant_name: String(item.participant_name ?? 'Peserta'),
-        score_tiu: Number(item.score_tiu ?? 0),
-        score_twk: Number(item.score_twk ?? 0),
-        score_tkp: Number(item.score_tkp ?? 0),
-        total_score: Number(item.total_score ?? 0),
-        passed: Boolean(item.passed),
-        duration_seconds: Number(item.duration_seconds ?? 0),
-        completed_at: String(item.completed_at ?? ''),
-      }));
-      setRows(normalizedRows);
+      if (lbError) {
+        console.error('Gagal memuat peringkat RPC:', lbError);
+        setRows([]);
+      } else {
+        const normalizedRows = ((lbData ?? []) as any[]).map((item, idx) => ({
+          rank: Number(item.rank ?? idx + 1),
+          participant_id: String(item.participant_id),
+          participant_name: String(item.participant_name ?? 'Peserta'),
+          score_tiu: Number(item.score_tiu ?? 0),
+          score_twk: Number(item.score_twk ?? 0),
+          score_tkp: Number(item.score_tkp ?? 0),
+          total_score: Number(item.total_score ?? 0),
+          passed: Boolean(item.passed),
+          duration_seconds: Number(item.duration_seconds ?? 0),
+          completed_at: String(item.completed_at ?? ''),
+        }));
+        setRows(normalizedRows);
+      }
+    } catch (err) {
+      console.error('Error tak terduga saat memuat baris peringkat:', err);
+      if (reqId === requestIdRef.current) {
+        setRows([]);
+      }
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
-
-    setLoading(false);
   }
 
-  // Muat khusus paket FULL SKD milik grup peserta + peringkat paket terpilih
+  // Muat daftar paket FULL SKD lewat RPC (tetap tampil meski paket sudah ditutup / is_active = false)
   async function loadAll(preferredPkgId: string = selectedPkgId) {
     const reqId = ++requestIdRef.current;
     setLoading(true);
 
     try {
-      let pkgQuery = supabase
-        .from('exam_packages')
-        .select(SAFE_LEADERBOARD_PKG_COLUMNS)
-        .in('package_type', ['FULL', 'Full', 'full'])
-        .order('created_at', { ascending: false });
+      let pkgData: PackageOption[] | null = null;
+      let pkgError: any = null;
 
-      if (!isAdmin) {
-        let resolvedGroups = normalizeGroups(state.profile?.access_groups);
+      const rpcRes = await supabase.rpc('get_leaderboard_packages');
+      if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+        pkgData = rpcRes.data as PackageOption[];
+      } else {
+        // Fallback aman jika SQL RPC get_leaderboard_packages belum dijalankan
+        const errMsg = String(rpcRes.error?.message || '').toLowerCase();
+        const isMissingRpc =
+          rpcRes.error?.code === 'PGRST202' ||
+          rpcRes.error?.code === '42883' ||
+          errMsg.includes('get_leaderboard_packages');
 
-        if (currentUserId) {
-          const { data: profData } = await supabase
-            .from('profiles')
-            .select('access_groups')
-            .eq('id', currentUserId)
-            .maybeSingle();
+        if (!isMissingRpc && rpcRes.error) {
+          pkgError = rpcRes.error;
+        } else {
+          let pkgQuery = supabase
+            .from('exam_packages')
+            .select(SAFE_LEADERBOARD_PKG_COLUMNS)
+            .in('package_type', ['FULL', 'Full', 'full'])
+            .order('created_at', { ascending: false });
 
-          if (Array.isArray(profData?.access_groups) && profData.access_groups.length > 0) {
-            resolvedGroups = normalizeGroups(profData.access_groups);
+          if (!isAdmin) {
+            let resolvedGroups = normalizeGroups(state.profile?.access_groups);
+
+            if (currentUserId) {
+              const { data: profData } = await supabase
+                .from('profiles')
+                .select('access_groups')
+                .eq('id', currentUserId)
+                .maybeSingle();
+
+              if (Array.isArray(profData?.access_groups) && profData.access_groups.length > 0) {
+                resolvedGroups = normalizeGroups(profData.access_groups);
+              }
+            }
+
+            const allowedTargets = Array.from(new Set([...resolvedGroups, 'SEMUA']));
+            pkgQuery = pkgQuery.overlaps('target_groups', allowedTargets);
           }
-        }
 
-        const allowedTargets = Array.from(new Set([...resolvedGroups, 'SEMUA']));
-        pkgQuery = pkgQuery.overlaps('target_groups', allowedTargets);
+          const fallbackRes = await pkgQuery;
+          pkgData = (fallbackRes.data ?? []) as PackageOption[];
+          pkgError = fallbackRes.error;
+        }
       }
 
-      const { data: pkgData, error: pkgError } = await pkgQuery;
       if (reqId !== requestIdRef.current) return;
 
       if (pkgError) {
@@ -147,7 +179,7 @@ export default function Leaderboard() {
         return;
       }
 
-      const availablePkgs = (pkgData ?? []) as PackageOption[];
+      const availablePkgs = pkgData ?? [];
       setPackageOptions(availablePkgs);
 
       if (availablePkgs.length === 0) {
@@ -284,7 +316,11 @@ export default function Leaderboard() {
             {packageOptions.map((pkg) => (
               <option key={pkg.id} value={pkg.id}>
                 {pkg.name}
-                {pkg.allow_review === false ? ' (Dalam Rekapitulasi)' : ''}
+                {pkg.allow_review === false
+                  ? ' (Dalam Rekapitulasi)'
+                  : pkg.is_active === false
+                    ? ' (Selesai)'
+                    : ''}
               </option>
             ))}
           </select>
