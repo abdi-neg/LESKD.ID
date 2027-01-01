@@ -20,7 +20,9 @@ import {
   Target,
   Key,
   Clock,
-  ChevronRight
+  ChevronRight,
+  MapPin,
+  Archive
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useApp, packageTypeToExamType } from '../../context/AppContext';
@@ -101,6 +103,25 @@ function normalizeGroups(groups?: string[] | null): string[] {
   return cleaned.length > 0 ? cleaned : ['UMUM'];
 }
 
+// Urutkan batch online terbaru di depan (ONLINE_B3 > ONLINE_B2 > ONLINE_B1)
+function getOnlineBatchRank(groupId: string): number {
+  const norm = String(groupId || '').toUpperCase();
+  const match = norm.match(/^ONLINE_B(\d+)$/);
+  if (match) return parseInt(match[1], 10);
+  if (norm.startsWith('ONLINE')) return 0;
+  return -1;
+}
+
+function getGroupDisplayLabel(groupId: string): string {
+  const norm = String(groupId || '').toUpperCase();
+  const opt = USER_GROUP_OPTIONS.find((o) => String(o.id).toUpperCase() === norm);
+  if (opt?.label) return opt.label;
+  if (norm === 'ONLINE_B2') return 'Kelas Online Batch 2';
+  if (norm === 'ONLINE_B1') return 'Kelas Online Batch 1';
+  if (norm === 'OFFLINE') return 'Kelas Offline';
+  return norm;
+}
+
 function extractLinkedPackage(raw?: LinkedExamPackage | LinkedExamPackage[] | null): LinkedExamPackage | null {
   if (!raw) return null;
   if (Array.isArray(raw)) return raw[0] ?? null;
@@ -140,6 +161,7 @@ export default function ClassroomSection({
   );
   const [settings, setSettings] = useState<ClassroomSetting[]>([]);
   const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [selectedOnlineBatch, setSelectedOnlineBatch] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [copiedField, setCopiedField] = useState<string>('');
   const [preview, setPreview] = useState<MediaPreview | null>(null);
@@ -205,14 +227,14 @@ export default function ClassroomSection({
         return;
       }
 
-      const isOfflineOnlyNow =
-        resolvedGroups.length > 0 &&
-        resolvedGroups.every((g) => g.startsWith('OFFLINE'));
+      const hasOnlineNow = resolvedGroups.some((g) => g.startsWith('ONLINE'));
+      const hasOfflineNow = resolvedGroups.some((g) => g.startsWith('OFFLINE'));
+      const isOfflineOnlyNow = hasOfflineNow && !hasOnlineNow;
 
       const allowedTargets = Array.from(new Set([...resolvedGroups, 'SEMUA']));
 
       if (isOfflineOnlyNow) {
-        // Akun murni OFFLINE: 0 kueri Zoom & tidak mengambil kolom recording_url
+        // Akun murni OFFLINE (termasuk ['UMUM', 'OFFLINE']): 0 kueri Zoom & tanpa kolom recording_url
         const { data: sessionsData, error: sessionsErr } = await supabase
           .from('class_sessions')
           .select(SESSION_COLUMNS_OFFLINE)
@@ -227,11 +249,15 @@ export default function ClassroomSection({
         setSettings([]);
         setSessions((sessionsData ?? []) as unknown as ClassSession[]);
       } else {
+        const onlineGroupsOnly = resolvedGroups.filter((g) => g.startsWith('ONLINE'));
+
         const [settingsRes, sessionsRes] = await Promise.all([
-          supabase
-            .from('classroom_settings')
-            .select('*')
-            .in('group_id', resolvedGroups),
+          onlineGroupsOnly.length > 0
+            ? supabase
+                .from('classroom_settings')
+                .select('*')
+                .in('group_id', onlineGroupsOnly)
+            : Promise.resolve({ data: [], error: null }),
           supabase
             .from('class_sessions')
             .select(SESSION_COLUMNS_ONLINE)
@@ -262,6 +288,26 @@ export default function ClassroomSection({
     loadClassroom(false);
   }, [profile?.id, propGroupsKey]);
 
+  const onlineUserGroups = useMemo(
+    () =>
+      userGroups
+        .filter((g) => g.startsWith('ONLINE'))
+        .sort((a, b) => getOnlineBatchRank(b) - getOnlineBatchRank(a)),
+    [userGroups]
+  );
+
+  // Default pilih batch online terbaru (misal ONLINE_B2 di atas ONLINE_B1)
+  useEffect(() => {
+    if (onlineUserGroups.length === 0) {
+      setSelectedOnlineBatch('');
+      return;
+    }
+    if (!selectedOnlineBatch || !onlineUserGroups.includes(selectedOnlineBatch)) {
+      setSelectedOnlineBatch(onlineUserGroups[0]);
+      setCategoryFilter('ALL');
+    }
+  }, [onlineUserGroups, selectedOnlineBatch]);
+
   function copyText(key: string, value: string) {
     if (!value) return;
     navigator.clipboard.writeText(value);
@@ -290,21 +336,59 @@ export default function ClassroomSection({
     setSelectedPkg(null);
   }
 
-  function openWhatsAppRegister() {
-    const message = `Halo Admin LESKD.ID, saya ${profile?.full_name || 'peserta'} tertarik mendaftar Kelas Intensif SKD untuk membuka akses Ruang Kelas (Live Zoom, Materi PDF, Rekaman, dan Drilling HOTS).`;
+  function openWhatsAppProgram(program: 'online_b2' | 'offline') {
+    const name = profile?.full_name || 'peserta';
+    const message =
+      program === 'online_b2'
+        ? `Halo Admin LESKD.ID, saya ${name} ingin mendaftar / menanyakan info Kelas Online Intensif Batch 2 (mulai 4 Januari 2027).`
+        : `Halo Admin LESKD.ID, saya ${name} ingin menanyakan jadwal dan pendaftaran Kelas Offline (Tatap Muka) SKD LESKD.ID.`;
     window.open(`https://wa.me/${ADMIN_WHATSAPP}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
   }
 
   const isUmumOnly = userGroups.every((g) => g === 'UMUM');
+  const hasOnline = onlineUserGroups.length > 0;
+  const hasOffline = userGroups.some((g) => g.startsWith('OFFLINE'));
   const isOfflineOnly =
     typeof propIsOfflineOnly === 'boolean'
       ? propIsOfflineOnly
-      : userGroups.length > 0 && userGroups.every((g) => g.startsWith('OFFLINE'));
+      : hasOffline && !hasOnline;
 
   const allowedTargets = useMemo(
     () => Array.from(new Set([...userGroups, 'SEMUA'])),
     [userGroups]
   );
+
+  // Tentukan konfigurasi Zoom aktif berdasarkan batch yang sedang dilihat (tidak menumpuk Batch 1 & Batch 2)
+  const activeOnlineGroup = selectedOnlineBatch || onlineUserGroups[0] || '';
+  const activeZoomSetting = useMemo<ClassroomSetting | null>(() => {
+    if (isOfflineOnly || !activeOnlineGroup) return null;
+    const found = settings.find(
+      (s) => String(s.group_id).toUpperCase() === activeOnlineGroup
+    );
+    if (found) return found;
+
+    // Fallback rapi jika Admin belum sempat menyimpan baris classroom_settings untuk batch baru
+    return {
+      group_id: activeOnlineGroup,
+      class_title: getGroupDisplayLabel(activeOnlineGroup),
+      schedule_summary: '',
+      zoom_url: '',
+      zoom_meeting_id: '',
+      zoom_passcode: '',
+      announcement: '',
+    };
+  }, [isOfflineOnly, activeOnlineGroup, settings]);
+
+  // Jika alumni memiliki lebih dari 1 batch online, pisahkan daftar pertemuan sesuai batch aktif agar P1 tidak tercampur
+  const batchFilteredSessions = useMemo(() => {
+    if (isOfflineOnly || onlineUserGroups.length <= 1 || !activeOnlineGroup) {
+      return sessions;
+    }
+    return sessions.filter((s) => {
+      const targets = (s.target_groups || []).map((g) => String(g).trim().toUpperCase());
+      return targets.includes('SEMUA') || targets.includes(activeOnlineGroup);
+    });
+  }, [sessions, isOfflineOnly, onlineUserGroups.length, activeOnlineGroup]);
 
   if (loading) {
     return (
@@ -319,12 +403,26 @@ export default function ClassroomSection({
     );
   }
 
-  // Tampilan Teaser Terkunci khusus akun UMUM (Mendorong Konversi Kelas Berbayar)
+  // Tampilan Teaser Promosi Ringkas khusus akun UMUM (Kelas Online Batch 2 & Kelas Offline)
   if (isUmumOnly) {
+    const onlineBatch2Facilities = [
+      '12x Live Zoom interaktif TWK, TIU, & TKP bersama tentor',
+      '4x Tryout CAT Full SKD berstandar BKN + analisis skor',
+      'Modul PDF terstruktur & rekaman ulang tiap pertemuan',
+      'Drilling soal HOTS per sub-materi & Grafik Diagnostik',
+    ];
+
+    const offlineFacilities = [
+      'Bimbingan tatap muka intensif & bedah soal langsung di kelas',
+      'Akses penuh simulasi CAT standar BKN di platform LESKD.ID',
+      'Arsip modul materi PDF & latihan drilling HOTS per pertemuan',
+      'Evaluasi progres belajar & pendampingan langsung bersama tentor',
+    ];
+
     return (
       <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="bg-gradient-to-br from-slate-800 via-slate-900 to-[#1e3a8a] p-8 md:p-10 text-white relative overflow-hidden">
-          <div className="max-w-2xl relative z-10 space-y-4">
+        <div className="bg-gradient-to-br from-slate-900 via-[#1e3a8a] to-slate-900 p-7 md:p-9 text-white relative overflow-hidden">
+          <div className="max-w-2xl relative z-10 space-y-3">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-amber-400/20 text-amber-200 border border-amber-400/30">
               <Lock className="w-3.5 h-3.5" /> Akses Eksklusif Peserta Kelas Intensif
             </span>
@@ -332,87 +430,163 @@ export default function ClassroomSection({
               Ruang Kelas Live, Modul PDF, Rekaman, &amp; Drilling Terpadu
             </h2>
             <p className="text-sm text-slate-300 leading-relaxed">
-              Fasilitas Ruang Kelas ini khusus untuk peserta terdaftar pada program bimbingan intensif <strong>LESKD.ID</strong>. Seluruh akses Zoom, modul terstruktur, rekaman belajar, dan latihan CAT tersimpan rapi di satu tempat.
+              Pilih program bimbingan intensif <strong>LESKD.ID</strong> yang paling cocok dengan gaya belajar Anda — tersedia pilihan <strong>Kelas Online Intensif Batch 2</strong> maupun <strong>Kelas Offline (Tatap Muka)</strong>.
             </p>
           </div>
         </div>
 
-        <div className="p-6 md:p-8 space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {[
-              {
-                icon: Video,
-                title: '12 Pertemuan Live Zoom',
-                desc: 'Bedah materi & strategi cepat TWK, TIU, dan TKP interaktif bersama tentor.',
-              },
-              {
-                icon: FileText,
-                title: 'Arsip Materi PDF + Drilling',
-                desc: 'Ringkasan konsep, rumus cepat, dan paket latihan soal HOTS terhubung per pertemuan.',
-              },
-              {
-                icon: PlayCircle,
-                title: 'Rekaman Ulang Kelas',
-                desc: 'Ketinggalan jadwal? Tonton ulang rekaman lengkap tiap pertemuan langsung dari HP.',
-              },
-            ].map((item, idx) => (
-              <div key={idx} className="bg-slate-50 rounded-2xl p-5 border border-slate-100 space-y-2">
-                <div className="w-10 h-10 rounded-xl bg-blue-100 text-[#1e3a8a] flex items-center justify-center">
-                  <item.icon className="w-5 h-5" />
+        <div className="p-5 sm:p-7 space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Kartu Promo 1: Kelas Online Intensif Batch 2 */}
+            <div className="rounded-2xl border-2 border-[#1e3a8a]/20 bg-gradient-to-b from-blue-50/60 to-white p-5 flex flex-col justify-between gap-5 shadow-sm">
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-[#1e3a8a] text-white">
+                    <Video className="w-3.5 h-3.5" /> Kelas Online
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                    <Sparkles className="w-3 h-3" /> Mulai 4 Jan 2027
+                  </span>
                 </div>
-                <h3 className="font-bold text-slate-800 text-sm">{item.title}</h3>
-                <p className="text-xs text-slate-500 leading-relaxed">{item.desc}</p>
+
+                <div>
+                  <h3 className="text-lg font-black text-slate-900">
+                    Kelas Online Intensif — Batch 2
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Fleksibel dari mana saja via Zoom + akses penuh LMS &amp; rekaman kelas.
+                  </p>
+                </div>
+
+                <ul className="space-y-2">
+                  {onlineBatch2Facilities.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2 text-xs text-slate-700 leading-relaxed">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
-            ))}
+
+              <button
+                type="button"
+                onClick={() => openWhatsAppProgram('online_b2')}
+                className="w-full py-3 px-4 rounded-xl bg-[#1e3a8a] hover:bg-[#152961] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Daftar Kelas Online Batch 2
+              </button>
+            </div>
+
+            {/* Kartu Promo 2: Kelas Offline (Tatap Muka) */}
+            <div className="rounded-2xl border border-emerald-200/90 bg-gradient-to-b from-emerald-50/50 to-white p-5 flex flex-col justify-between gap-5 shadow-sm">
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-emerald-600 text-white">
+                    <MapPin className="w-3.5 h-3.5" /> Kelas Offline
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    Tatap Muka
+                  </span>
+                </div>
+
+                <div>
+                  <h3 className="text-lg font-black text-slate-900">
+                    Kelas Offline (Tatap Muka)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Fokus belajar langsung di kelas bersama tentor + sistem CAT &amp; modul digital.
+                  </p>
+                </div>
+
+                <ul className="space-y-2">
+                  {offlineFacilities.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2 text-xs text-slate-700 leading-relaxed">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openWhatsAppProgram('offline')}
+                className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Tanya Jadwal Kelas Offline
+              </button>
+            </div>
           </div>
 
-          <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <p className="text-sm font-bold text-emerald-900 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-emerald-600" />
-                Ingin membuka seluruh akses Ruang Kelas &amp; Paket Drilling HOTS?
-              </p>
-              <p className="text-xs text-emerald-700">
-                Hubungi Admin untuk informasi jadwal kelas terdekat dan cara aktivasi akun kelas Anda.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={openWhatsAppRegister}
-              className="px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors flex-shrink-0"
-            >
-              <MessageCircle className="w-4 h-4" />
-              Daftar Kelas via WhatsApp
-            </button>
-          </div>
+          <p className="text-center text-[11px] text-slate-500">
+            Sudah mendaftar tapi akses Ruang Kelas belum terbuka? Hubungi Admin via WhatsApp untuk aktivasi grup kelas Anda.
+          </p>
         </div>
       </div>
     );
   }
 
-  const availableCategories = Array.from(new Set(sessions.map((s) => (s.category || 'UMUM').toUpperCase())));
+  const availableCategories = Array.from(
+    new Set(batchFilteredSessions.map((s) => (s.category || 'UMUM').toUpperCase()))
+  );
   const filteredSessions =
     categoryFilter === 'ALL'
-      ? sessions
-      : sessions.filter((s) => (s.category || 'UMUM').toUpperCase() === categoryFilter);
+      ? batchFilteredSessions
+      : batchFilteredSessions.filter((s) => (s.category || 'UMUM').toUpperCase() === categoryFilter);
+
+  const isArchivedBatchBanner =
+    Boolean(activeZoomSetting) &&
+    !activeZoomSetting?.zoom_url?.trim() &&
+    activeZoomSetting?.group_id === 'ONLINE_B1';
 
   return (
     <div className="space-y-8">
-      {/* Header Grup & Tombol Refresh */}
+      {/* Header Grup, Switcher Batch (khusus alumni multi-batch), & Tombol Refresh */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-wrap">
-          {userGroups.map((g) => {
-            const opt = USER_GROUP_OPTIONS.find((o) => o.id === g);
-            return (
-              <span
-                key={g}
-                className={`text-xs font-bold px-3 py-1 rounded-full border ${opt?.badgeClass ?? 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}
-              >
-                {isOfflineOnly ? 'Modul Materi:' : 'Ruang Kelas:'} {opt?.label ?? g}
-              </span>
-            );
-          })}
+          {!isOfflineOnly && onlineUserGroups.length > 1 ? (
+            <div className="inline-flex items-center gap-1 bg-white p-1 rounded-2xl border border-slate-200 shadow-sm">
+              {onlineUserGroups.map((grp, idx) => {
+                const isSelected = grp === activeOnlineGroup;
+                return (
+                  <button
+                    key={grp}
+                    type="button"
+                    onClick={() => {
+                      setSelectedOnlineBatch(grp);
+                      setCategoryFilter('ALL');
+                    }}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                      isSelected
+                        ? 'bg-[#1e3a8a] text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {getGroupDisplayLabel(grp)}
+                    {idx > 0 ? ' (Arsip)' : ''}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            userGroups
+              .filter((g) => g !== 'UMUM')
+              .map((g) => {
+                const opt = USER_GROUP_OPTIONS.find((o) => String(o.id).toUpperCase() === g);
+                return (
+                  <span
+                    key={g}
+                    className={`text-xs font-bold px-3 py-1 rounded-full border ${opt?.badgeClass ?? 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}
+                  >
+                    {isOfflineOnly ? 'Modul Materi:' : 'Ruang Kelas:'} {getGroupDisplayLabel(g)}
+                  </span>
+                );
+              })
+          )}
         </div>
+
         <button
           type="button"
           disabled={refreshing}
@@ -424,57 +598,69 @@ export default function ClassroomSection({
         </button>
       </div>
 
-      {/* Kartu Info Zoom Live & Pengumuman Kelas (Khusus Non-Offline-Only) */}
-      {!isOfflineOnly &&
-        settings.map((cfg) => (
-          <motion.div
-            key={cfg.group_id}
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="bg-gradient-to-br from-indigo-700 via-[#1e3a8a] to-slate-900 rounded-3xl p-6 md:p-8 text-white shadow-xl shadow-indigo-900/20 border border-indigo-500/30 space-y-5"
-          >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="space-y-2 max-w-2xl">
-                <div className="flex items-center gap-2 flex-wrap">
+      {/* Kartu Info Zoom Live & Pengumuman Kelas (Khusus Non-Offline-Only, 1 Batch Aktif Terpilih) */}
+      {!isOfflineOnly && activeZoomSetting && (
+        <motion.div
+          key={activeZoomSetting.group_id}
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className={`rounded-3xl p-6 md:p-8 text-white shadow-xl space-y-5 border ${
+            isArchivedBatchBanner
+              ? 'bg-gradient-to-br from-slate-700 via-slate-800 to-slate-900 shadow-slate-900/15 border-slate-700'
+              : 'bg-gradient-to-br from-indigo-700 via-[#1e3a8a] to-slate-900 shadow-indigo-900/20 border-indigo-500/30'
+          }`}
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="space-y-2 max-w-2xl">
+              <div className="flex items-center gap-2 flex-wrap">
+                {isArchivedBatchBanner ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-white/15 text-slate-200 border border-white/20">
+                    <Archive className="w-3 h-3" /> Arsip Kelas Selesai
+                  </span>
+                ) : (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-emerald-400/20 text-emerald-200 border border-emerald-400/30">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" /> Ruang Live Class
                   </span>
-                  {cfg.schedule_summary && (
-                    <span className="inline-flex items-center gap-1 text-xs text-blue-200 font-medium">
-                      <Calendar className="w-3.5 h-3.5" /> {cfg.schedule_summary}
-                    </span>
-                  )}
-                </div>
-                <h2 className="text-xl md:text-2xl font-black tracking-tight">{cfg.class_title}</h2>
+                )}
+                {activeZoomSetting.schedule_summary && (
+                  <span className="inline-flex items-center gap-1 text-xs text-blue-200 font-medium">
+                    <Calendar className="w-3.5 h-3.5" /> {activeZoomSetting.schedule_summary}
+                  </span>
+                )}
+              </div>
+              <h2 className="text-xl md:text-2xl font-black tracking-tight">
+                {activeZoomSetting.class_title || getGroupDisplayLabel(activeZoomSetting.group_id)}
+              </h2>
 
-                {(cfg.zoom_meeting_id || cfg.zoom_passcode) && (
+              {!isArchivedBatchBanner &&
+                (activeZoomSetting.zoom_meeting_id || activeZoomSetting.zoom_passcode) && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {cfg.zoom_meeting_id && (
+                    {activeZoomSetting.zoom_meeting_id && (
                       <button
                         type="button"
-                        onClick={() => copyText(`mid_${cfg.group_id}`, cfg.zoom_meeting_id)}
+                        onClick={() => copyText(`mid_${activeZoomSetting.group_id}`, activeZoomSetting.zoom_meeting_id)}
                         className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 rounded-xl text-xs font-mono transition-colors"
                         title="Klik untuk menyalin Meeting ID"
                       >
                         <span className="text-blue-200 font-sans">ID:</span>
-                        <span className="font-bold">{cfg.zoom_meeting_id}</span>
-                        {copiedField === `mid_${cfg.group_id}` ? (
+                        <span className="font-bold">{activeZoomSetting.zoom_meeting_id}</span>
+                        {copiedField === `mid_${activeZoomSetting.group_id}` ? (
                           <Check className="w-3.5 h-3.5 text-emerald-300" />
                         ) : (
                           <Copy className="w-3.5 h-3.5 text-blue-200" />
                         )}
                       </button>
                     )}
-                    {cfg.zoom_passcode && (
+                    {activeZoomSetting.zoom_passcode && (
                       <button
                         type="button"
-                        onClick={() => copyText(`pass_${cfg.group_id}`, cfg.zoom_passcode)}
+                        onClick={() => copyText(`pass_${activeZoomSetting.group_id}`, activeZoomSetting.zoom_passcode)}
                         className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 rounded-xl text-xs font-mono transition-colors"
                         title="Klik untuk menyalin Passcode"
                       >
                         <span className="text-blue-200 font-sans">Passcode:</span>
-                        <span className="font-bold">{cfg.zoom_passcode}</span>
-                        {copiedField === `pass_${cfg.group_id}` ? (
+                        <span className="font-bold">{activeZoomSetting.zoom_passcode}</span>
+                        {copiedField === `pass_${activeZoomSetting.group_id}` ? (
                           <Check className="w-3.5 h-3.5 text-emerald-300" />
                         ) : (
                           <Copy className="w-3.5 h-3.5 text-blue-200" />
@@ -483,34 +669,36 @@ export default function ClassroomSection({
                     )}
                   </div>
                 )}
-              </div>
-
-              {cfg.zoom_url ? (
-                <a
-                  href={cfg.zoom_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-white font-bold text-sm px-6 py-3.5 rounded-2xl shadow-lg shadow-emerald-900/30 transition-all active:scale-95 flex-shrink-0"
-                >
-                  <Video className="w-5 h-5" />
-                  Gabung Zoom Sekarang
-                  <ExternalLink className="w-4 h-4 opacity-80" />
-                </a>
-              ) : (
-                <div className="px-4 py-3 rounded-2xl bg-white/10 border border-white/15 text-xs text-blue-100 text-center">
-                  Link Zoom akan aktif menjelang sesi dimulai
-                </div>
-              )}
             </div>
 
-            {cfg.announcement && (
-              <div className="bg-white/10 border border-white/15 rounded-2xl px-4 py-3 flex items-start gap-2.5 text-xs text-blue-50 leading-relaxed">
-                <Megaphone className="w-4 h-4 text-amber-300 flex-shrink-0 mt-0.5" />
-                <span>{cfg.announcement}</span>
+            {activeZoomSetting.zoom_url ? (
+              <a
+                href={activeZoomSetting.zoom_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-white font-bold text-sm px-6 py-3.5 rounded-2xl shadow-lg shadow-emerald-900/30 transition-all active:scale-95 flex-shrink-0"
+              >
+                <Video className="w-5 h-5" />
+                Gabung Zoom Sekarang
+                <ExternalLink className="w-4 h-4 opacity-80" />
+              </a>
+            ) : (
+              <div className="px-4 py-3 rounded-2xl bg-white/10 border border-white/15 text-xs text-blue-100 text-center">
+                {isArchivedBatchBanner
+                  ? 'Sesi live batch ini telah selesai • Arsip rekaman & modul tetap aktif di bawah'
+                  : 'Link Zoom akan aktif menjelang sesi dimulai'}
               </div>
             )}
-          </motion.div>
-        ))}
+          </div>
+
+          {activeZoomSetting.announcement && (
+            <div className="bg-white/10 border border-white/15 rounded-2xl px-4 py-3 flex items-start gap-2.5 text-xs text-blue-50 leading-relaxed">
+              <Megaphone className="w-4 h-4 text-amber-300 flex-shrink-0 mt-0.5" />
+              <span>{activeZoomSetting.announcement}</span>
+            </div>
+          )}
+        </motion.div>
+      )}
 
       {/* Daftar Pertemuan (Modul PDF, Rekaman bagi Online, & Drilling Tertaut) */}
       <div className="space-y-4">
@@ -537,7 +725,7 @@ export default function ClassroomSection({
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                Semua ({sessions.length})
+                Semua ({batchFilteredSessions.length})
               </button>
               {availableCategories.map((cat) => (
                 <button
@@ -716,7 +904,7 @@ export default function ClassroomSection({
                                 <span>{completionInfo ? 'Ulangi Latihan CAT' : 'Latihan Soal Terpadu'}</span>
                                 {linkedPkg.duration_minutes ? (
                                   <span className="inline-flex items-center gap-0.5 font-semibold opacity-85">
-                                    • <Clock className="w-2.5 h-2.5" /> {linkedPkg.duration_minutes}m
+                                    · <Clock className="w-2.5 h-2.5" /> {linkedPkg.duration_minutes}m
                                   </span>
                                 ) : null}
                               </p>
