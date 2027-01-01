@@ -340,7 +340,7 @@ export default function ClassroomSection({
     const name = profile?.full_name || 'peserta';
     const message =
       program === 'online_b2'
-        ? `Halo Admin LESKD.ID, saya ${name} ingin mendaftar / menanyakan info Kelas Online Intensif Batch 2 (mulai 4 Januari 2027).`
+        ? `Halo Admin LESKD.ID, saya ${name} ingin mendaftar / menanyakan info Kelas Online Intensif Batch 2 (mulai 6 Januari 2027).`
         : `Halo Admin LESKD.ID, saya ${name} ingin menanyakan jadwal dan pendaftaran Kelas Offline (Tatap Muka) SKD LESKD.ID.`;
     window.open(`https://wa.me/${ADMIN_WHATSAPP}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
   }
