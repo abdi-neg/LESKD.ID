@@ -445,7 +445,7 @@ export default function ClassroomSection({
                     <Video className="w-3.5 h-3.5" /> Kelas Online
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                    <Sparkles className="w-3 h-3" /> Mulai 4 Jan 2027
+                    <Sparkles className="w-3 h-3" /> Mulai 6 Jan 2027
                   </span>
                 </div>
 
